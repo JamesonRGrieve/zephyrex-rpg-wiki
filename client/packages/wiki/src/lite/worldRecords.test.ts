@@ -3,7 +3,7 @@
 /** A lite list's filters, as the framework's LIST reads them: equality, and `<field>__in`. */
 import { ApiError } from '@zephyrex/lite';
 import { describe, expect, it } from 'vitest';
-import { filters, refusePlaythroughScenario } from './worldRecords';
+import { filters, refusePlaythroughScenario, refuseTwoOwners } from './worldRecords';
 
 const query = (text: string) => new URLSearchParams(text);
 const NAMES: [string, string][] = [['campaign_id', 'campaignId']];
@@ -33,5 +33,14 @@ describe('refusePlaythroughScenario', () => {
     expect(() => refusePlaythroughScenario(true, null)).not.toThrow();
     expect(() => refusePlaythroughScenario(false, 'scenario-1')).not.toThrow();
     expect(() => refusePlaythroughScenario(undefined, 'scenario-1')).not.toThrow();
+  });
+});
+
+describe('refuseTwoOwners', () => {
+  it('refuses an item owned by a person and a faction at once, and lets one owner or none through', () => {
+    expect(() => refuseTwoOwners('person-1', 'faction-1')).toThrow(ApiError);
+    expect(() => refuseTwoOwners('person-1', null)).not.toThrow();
+    expect(() => refuseTwoOwners(undefined, 'faction-1')).not.toThrow();
+    expect(() => refuseTwoOwners(null, undefined)).not.toThrow();
   });
 });

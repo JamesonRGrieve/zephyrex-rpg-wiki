@@ -164,7 +164,7 @@ def _held(model_registry: Any, setting: Any) -> Held:
 
     for manager_class, fields in _scenario_links():
         hanging(_manager(model_registry, root, manager_class), fields)
-    for manager_class, fields in ((EntityInventoryManager, ("target_entity_id",)), (ItemInstanceManager, ("owner_person_id", "item_id"))):
+    for manager_class, fields in ((EntityInventoryManager, ("target_entity_id",)), (ItemInstanceManager, ("owner_person_id", "owner_faction_id", "item_id"))):
         hanging(_manager(model_registry, root, manager_class), fields)
     if _serves(model_registry, "metadata"):
         from zephyrex.extensions.metadata.BLL_Metadata import MetadataManager  # type: ignore[import-not-found]

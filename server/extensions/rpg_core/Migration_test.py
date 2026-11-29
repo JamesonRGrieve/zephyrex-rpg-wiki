@@ -27,8 +27,10 @@ INJECTED = {
     "taxons": {"campaign_id", "setting_id", "canon_level"},
     "statuses": {"campaign_id", "setting_id", "canon_level"},
     "relationships": {"faction_id", "target_faction_id", "colour", "mirror_relationship_id"},
+    "item_instances": {"owner_faction_id"},
 }
 FOREIGN_KEYS = {
+    ("item_instances", "owner_faction_id"): "factions",
     ("persons", "setting_id"): "settings",
     ("locations", "setting_id"): "settings",
     ("factions", "setting_id"): "settings",

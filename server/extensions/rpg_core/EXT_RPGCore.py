@@ -305,7 +305,8 @@ class RPGCoreExtension(AbstractStaticExtension):
     def items_at(cls, model_registry: Any, requester_id: str, location_id: str, include_inside: bool = False) -> dict[str, Any]:
         """What lies at a place, nobody carrying it (and what the place itself holds); with
         include_inside, the places inside it too: {items: [{item_instance_id, item_id, name, kind,
-        quantity, owner_person_id, held_by}]}."""
+        quantity, owner_person_id, owner_faction_id, owner_name, held_by}]}: whose each is, so a
+        take by anyone else reads as a theft."""
         from zephyrex.extensions.rpg_core.Items import items_at  # type: ignore[import-not-found]
 
         return items_at(model_registry, requester_id, location_id, include_inside).model_dump(mode="json")
@@ -323,8 +324,9 @@ class RPGCoreExtension(AbstractStaticExtension):
     @ability("take_item")
     def take_item(cls, model_registry: Any, requester_id: str, person_id: str, item_instance_id: str, quantity: Optional[int] = None) -> dict[str, Any]:
         """The person picks up an item lying free (all, or ``quantity`` split off its stack; a
-        stackable item merges into the same stack they carry): {item_instance_id, taken, left}. 409
-        when another person or an organisation carries it; the owner never changes."""
+        stackable item merges into the same stack they carry): {item_instance_id, taken, left,
+        owner_person_id, owner_faction_id, owner_name}. 409 when another person or an organisation
+        carries it; the owner never changes (someone else's: a theft, for rpg-ai to react to)."""
         from zephyrex.extensions.rpg_core.Items import take_item  # type: ignore[import-not-found]
 
         return take_item(model_registry, requester_id, person_id, item_instance_id, quantity).model_dump(mode="json")

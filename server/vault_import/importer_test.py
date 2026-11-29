@@ -98,9 +98,12 @@ def test_the_vault_imports_with_its_links_and_a_second_run_changes_nothing(serve
     assert (json.loads(holst["invariants"]), dingus.get("invariants")) == (["Never turns away a lame horse", "Never sells to the Circle Compact on credit"], None)
     # Where the scenario starts him (start_location:), not where the vault has him now (location:).
     assert holst["location_id"] == marsh["id"]
-    # The stable's loot: three shards lying free there, owned by no one.
-    [lying] = [one for one in api.list("item_instance", location_id=stable["id"]) if one.get("item_id") == _one(api, "item", world, "Waystone Shard")["id"]]
-    assert (lying["quantity"], lying.get("owner_person_id"), api.list("entity_inventory", item_instance_id=lying["id"])) == (3, None, [])
+    # The stable's loot, lying free there: three shards that are Holst's (the stable's owner:) and
+    # one that is the Circle Compact's (its entry's own owner:), for rpg-ai to read a theft by.
+    circle_id = _one(api, "faction", world, "Circle Compact")["id"]
+    lying = [one for one in api.list("item_instance", location_id=stable["id"]) if one.get("item_id") == _one(api, "item", world, "Waystone Shard")["id"]]
+    assert sorted((one["quantity"], one.get("owner_person_id"), one.get("owner_faction_id")) for one in lying) == [(1, None, circle_id), (3, holst["id"], None)]
+    assert all(api.list("entity_inventory", item_instance_id=one["id"]) == [] for one in lying)
     assert (json.loads(holst["keywords"]), json.loads(holst["voice"])["first_message"]) == (["stablemaster"], "Stalls are full.")
     properties = {row["key"]: row for row in api.properties("person", holst["id"])}
     assert (properties["Role"]["value"], properties["GM only"]["is_private"], properties["vault_path"]["value"]) == ("Stablemaster", True, "Characters/Holst.md")

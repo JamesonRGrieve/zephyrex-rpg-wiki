@@ -80,7 +80,7 @@ READ = {
     "race", "faction", "location", "relations", "parent_location", "parent", "parent_hook", "depends_on",
     "initial_build", "canonical_sheet",
     "holder", "quantity", "session_number", "session_date", "maps", "keywords", "voice", "provenance", "source", "image", "picture", "system", "editions", "starting_level", "starting_level_max", "map", "map_grid", "description",
-    "unnamed_as", "known", "invariants", "carries", "start_location", "loot",
+    "unnamed_as", "known", "invariants", "carries", "start_location", "loot", "owner",
     *PROPERTIES,
     *(one for fields in KIND_FIELDS.values() for one in fields),
 }
@@ -294,6 +294,8 @@ class Importer:
         # Records this run created: nothing hangs off them yet, so their links are made without first
         # reading what they hold, and queued for one plural create per resource (_flush_pending).
         self._born: set[str] = set()
+        # Item instances this run has already laid or kept: a second entry never takes one over.
+        self._laid: set[str] = set()
         self._pending: dict[str, list[tuple[dict[str, Any], str, str]]] = {}
         # Changes to rows already there, by resource: (the row as read, its new fields, note path, what),
         # saved in plural PUTs with each row's version (_flush_changes).
@@ -1050,29 +1052,55 @@ class Importer:
             if place and (found is None or found[0] != "location"):
                 self.report.unresolved.setdefault(placed.note.path, []).append(place)
                 return False
-            return self._lie(record_id, found[1], int(meta.get("quantity") or 1), placed.note.path) if found else False
-        return self._carry(record_id, target, int(meta.get("quantity") or 1), placed.note.path)
+            owner = self._owner(meta.get("owner"), placed.note.path, resolve)
+            return self._lie(record_id, found[1], int(meta.get("quantity") or 1), placed.note.path, owner) if found else False
+        owner = self._owner(meta.get("owner"), placed.note.path, resolve) if _text(link_name(meta.get("owner"))) else None
+        return self._carry(record_id, target, int(meta.get("quantity") or 1), placed.note.path, owner)
 
-    def _lie(self, item_id: str, location_id: str, quantity: int, path: str) -> bool:
-        """``quantity`` of the item lying free at the place (no one holds it, no one owns it): the
-        free instance there set to that quantity, else one made. Whether anything changed."""
+    def _owner(self, given: Any, path: str, resolve: Callable[[str], Optional[tuple[str, str]]]) -> dict[str, Optional[str]]:
+        """An `owner:` link as the instance's owner fields (operator, 2026-11-29: item ownership, so
+        rpg-ai reacts to a theft): a person's owner_person_id, or a faction's owner_faction_id. None
+        given, or one that isn't a person or faction (reported unresolved), is no owner."""
+        name = link_name(given)
+        target = resolve(name) if name else None
+        if target is None or target[0] not in ("person", "faction"):
+            if name:
+                self.report.unresolved.setdefault(path, []).append(name)
+            return {"owner_person_id": None, "owner_faction_id": None}
+        return {"owner_person_id": target[1] if target[0] == "person" else None, "owner_faction_id": target[1] if target[0] == "faction" else None}
+
+    def _lie(self, item_id: str, location_id: str, quantity: int, path: str, owner: Optional[dict[str, Optional[str]]] = None) -> bool:
+        """``quantity`` of the item lying free at the place (no one holds it), owned by ``owner`` (or
+        no one): the free instance there with that owner set to the quantity, else another free one
+        there this run hasn't laid (its owner and quantity set), else one made. Whether anything
+        changed."""
+        owner = owner or {"owner_person_id": None, "owner_faction_id": None}
         free = [
             one for one in self.api.list("item_instance", item_id=item_id, location_id=location_id)
-            if not one.get("owner_person_id") and not self.api.list("entity_inventory", item_instance_id=str(one["id"]))
+            if str(one["id"]) not in self._laid and not self.api.list("entity_inventory", item_instance_id=str(one["id"]))
         ]
-        if free:
-            if free[0].get("quantity") != quantity:
-                self._change("item_instance", free[0], {"quantity": quantity}, path, "its quantity")
+        same = [one for one in free if all(one.get(key) == value for key, value in owner.items())]
+        if same or free:
+            row = (same or free)[0]
+            self._laid.add(str(row["id"]))
+            fields = {key: value for key, value in {**owner, "quantity": quantity}.items() if row.get(key) != value}
+            if fields:
+                self._change("item_instance", row, fields, path, "its owner and quantity")
                 return True
             return False
-        self.api.create("item_instance", item_id=item_id, location_id=location_id, quantity=quantity)
+        made = self.api.create("item_instance", item_id=item_id, location_id=location_id, quantity=quantity, **owner)
+        if isinstance(made, dict) and made.get("id"):
+            self._laid.add(str(made["id"]))
         return True
 
     def _loot(self, placed: Placed, resolve: Callable[[str], Optional[tuple[str, str]]]) -> bool:
         """A location note's `loot:` (Vault Author, 2026-11-28: canon SRD items lying at a place
-        with no vault note of their own): each entry an item link, or {item, quantity}, lying
-        free there. An entry that isn't an item is unresolved; a bad quantity is unread."""
+        with no vault note of their own): each entry an item link, or {item, quantity, owner},
+        lying free there, owned by the entry's owner, else the place's own `owner:` (2026-11-29: a
+        tavern's tankards are the innkeeper's). An entry that isn't an item is unresolved; a bad
+        quantity is unread."""
         meta, place_id, changed = placed.note.meta, str(placed.record["id"]), False
+        place_owner = self._owner(meta.get("owner"), placed.note.path, resolve) if meta.get("loot") else None
         for entry in _list(meta.get("loot")):
             given = entry.get("item") if isinstance(entry, dict) else entry
             name = link_name(given)
@@ -1087,21 +1115,31 @@ class Importer:
             if target is None or target[0] != "item":
                 self.report.unresolved.setdefault(placed.note.path, []).append(name)
                 continue
-            changed |= self._lie(target[1], place_id, quantity, placed.note.path)
+            own = entry.get("owner") if isinstance(entry, dict) else None
+            owner = self._owner(own, placed.note.path, resolve) if link_name(own) else place_owner
+            changed |= self._lie(target[1], place_id, quantity, placed.note.path, owner)
         return changed
 
-    def _carry(self, item_id: str, target: tuple[str, str], quantity: int, path: str) -> bool:
-        """``target`` carries ``quantity`` of the item: its carried instance's quantity set, else an
-        instance made (a person's own) and held. Whether anything changed."""
-        instances = {str(one["id"]) for one in self.api.list("item_instance", item_id=item_id)}
-        held = [one for one in self.api.list("entity_inventory", target_entity_type=target[0], target_entity_id=target[1]) if one.get("item_instance_id") in instances]
+    def _carry(self, item_id: str, target: tuple[str, str], quantity: int, path: str, owner: Optional[dict[str, Optional[str]]] = None) -> bool:
+        """``target`` carries ``quantity`` of the item, owned by ``owner`` (an item note's `owner:`:
+        a thief carrying a stolen ring), else a person's or a faction's carrier's own: its carried instance's quantity
+        and owner set, else an instance made and held. Whether anything changed."""
+        if owner is None:
+            owner = {"owner_person_id": target[1] if target[0] == "person" else None, "owner_faction_id": target[1] if target[0] == "faction" else None}
+        rows = {str(one["id"]): one for one in self.api.list("item_instance", item_id=item_id)}
+        held = [one for one in self.api.list("entity_inventory", target_entity_type=target[0], target_entity_id=target[1]) if one.get("item_instance_id") in rows]
         if held:
+            changed = False
             if held[0].get("quantity") != quantity:
                 self._change("entity_inventory", held[0], {"quantity": quantity}, path, "its quantity")
-                return True
-            return False
-        owner = target[1] if target[0] == "person" else None
-        instance = self.api.create("item_instance", item_id=item_id, owner_person_id=owner, quantity=quantity)
+                changed = True
+            instance = rows[str(held[0]["item_instance_id"])]
+            fields = {key: value for key, value in owner.items() if instance.get(key) != value}
+            if fields:
+                self._change("item_instance", instance, fields, path, "its owner")
+                changed = True
+            return changed
+        instance = self.api.create("item_instance", item_id=item_id, quantity=quantity, **owner)
         self.api.create("entity_inventory", item_instance_id=str(instance["id"]), target_entity_type=target[0], target_entity_id=target[1], quantity=quantity)
         return True
 

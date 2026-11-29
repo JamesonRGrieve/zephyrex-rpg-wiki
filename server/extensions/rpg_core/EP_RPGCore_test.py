@@ -2403,6 +2403,61 @@ class TestItemsInPlay:
         # Dropped where he stands (the hall), by default.
         assert call("drop_item", tam["id"], blade["id"])["location_id"] == hall["id"]
 
+    def test_every_read_and_take_names_the_owner(self, server: TestClient, person: Any) -> None:
+        """Operator, 2026-11-29 (via Zephyrex RPG): item ownership, so a theft is reacted to. An item
+        is a person's or a faction's (never both); items_at, items_carried and take_item name the
+        owner, and the same item of different owners never stacks."""
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+
+        campaign = _create(server, person, "campaign", name="Owners")
+        chapel = _create(server, person, "location", name="Chapel", kind="building", campaign_id=campaign["id"])
+        church = _create(server, person, "faction", name="The Chapter", campaign_id=campaign["id"])
+        callum = _create(server, person, "person", name="Brother Callum", kind="npc", campaign_id=campaign["id"])
+        rook = _create(server, person, "person", name="Rook", kind="pc", campaign_id=campaign["id"], location_id=chapel["id"])
+        candle = _create(server, person, "item", name="Candle", kind="misc", stack_size=20)
+        theirs = _create(server, person, "item_instance", item_id=candle["id"], location_id=chapel["id"], owner_faction_id=church["id"], quantity=3)
+        his = _create(server, person, "item_instance", item_id=candle["id"], location_id=chapel["id"], owner_person_id=callum["id"], quantity=2)
+        free = _create(server, person, "item_instance", item_id=candle["id"], location_id=chapel["id"], quantity=1)
+        both = server.post(
+            "/v1/item_instance",
+            json={"item_instance": {"item_id": candle["id"], "owner_person_id": callum["id"], "owner_faction_id": church["id"]}},
+            headers=_headers(person),
+        )
+        assert both.status_code == 422, both.text
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        call = lambda name, *args: loaded_ability(registry, "rpg_core", name)(registry, str(person.id), *args)  # noqa: E731
+
+        here = {one["item_instance_id"]: (one["owner_person_id"], one["owner_faction_id"], one["owner_name"]) for one in call("items_at", chapel["id"])["items"]}
+        assert here == {theirs["id"]: (None, church["id"], "The Chapter"), his["id"]: (callum["id"], None, "Brother Callum"), free["id"]: (None, None, None)}
+        # Rook takes all three lots: each answer names whose it was, and none merges with another.
+        answers = [call("take_item", rook["id"], one["id"]) for one in (theirs, his, free)]
+        assert [(one["owner_person_id"], one["owner_faction_id"], one["owner_name"], one["taken"]) for one in answers] == [
+            (None, church["id"], "The Chapter", 3),
+            (callum["id"], None, "Brother Callum", 2),
+            (None, None, None, 1),
+        ]
+        carried = call("items_carried", [rook["id"]])["items"][rook["id"]]
+        assert sorted((one["quantity"], one["owner_name"] or "") for one in carried) == [(1, ""), (2, "Brother Callum"), (3, "The Chapter")]
+
+    def test_a_start_keeps_a_faction_owner_as_its_copy(self, server: TestClient, person: Any) -> None:
+        scenario = _create(server, person, "campaign", name="Faction Loot Test", is_scenario=True)
+        shrine = _create(server, person, "location", name="Shrine", kind="room", campaign_id=scenario["id"])
+        order = _create(server, person, "faction", name="The Order", campaign_id=scenario["id"])
+        relic = _create(server, person, "item", name="Relic", kind="misc")
+        _create(server, person, "item_instance", item_id=relic["id"], location_id=shrine["id"], owner_faction_id=order["id"])
+        _create(server, person, "person", name="Pilgrim", kind="pc", campaign_id=scenario["id"])
+        start = _start(server, person, scenario["id"])
+        assert start["state"] == "done", start
+        places = _rows(server.get(f"/v1/location?campaign_id={start['campaign_id']}", headers=_headers(person)).json())
+        factions = _rows(server.get(f"/v1/faction?campaign_id={start['campaign_id']}", headers=_headers(person)).json())
+        [copy] = [one for one in places if one["name"] == "Shrine"]
+        [copied_order] = [one for one in factions if one["name"] == "The Order"]
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        [lying] = loaded_ability(registry, "rpg_core", "items_at")(registry, str(person.id), copy["id"])["items"]
+        assert (lying["owner_faction_id"], lying["owner_name"]) == (copied_order["id"], "The Order")
+
     def test_a_start_copies_the_items_lying_at_its_places(self, server: TestClient, person: Any) -> None:
         scenario = _create(server, person, "campaign", name="Loose Loot Test", is_scenario=True)
         vault = _create(server, person, "location", name="Vault", kind="room", campaign_id=scenario["id"])

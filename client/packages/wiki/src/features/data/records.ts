@@ -172,6 +172,8 @@ export const itemInstanceSchema = z.object({
   item_id: z.string().nullable(),
   location_id: z.string().nullable(),
   owner_person_id: z.string().nullable(),
+  /** The owning organisation, when one owns it (never with owner_person_id). */
+  owner_faction_id: z.string().nullish(),
   quantity: z.number().nullable(),
   durability: z.number().nullable(),
 });

@@ -927,6 +927,7 @@ export const factions: ResourceSpec<FactionRow, z.infer<typeof factionCreate>, z
     await prisma.$transaction([
       prisma.faction.updateMany({ where: { parentId: id }, data: { parentId: faction?.parentId ?? null } }),
       prisma.entityInventory.deleteMany({ where: { targetEntityType: 'faction', targetEntityId: id } }),
+      prisma.itemInstance.updateMany({ where: { ownerFactionId: id }, data: { ownerFactionId: null } }),
       prisma.faction.update({ where: { id }, data: tombstone() }),
     ]);
   },
@@ -1060,6 +1061,8 @@ const INSTANCE_COLUMNS: Columns = {
   item_id: plain('itemId'),
   location_id: plain('locationId'),
   owner_person_id: plain('ownerPersonId'),
+  // An organisation's (operator, 2026-11-29: item ownership, so a theft is reacted to); never with a person.
+  owner_faction_id: plain('ownerFactionId'),
   quantity: plain('quantity'),
   durability: plain('durability'),
 };
@@ -1067,11 +1070,12 @@ const instanceCreate = z.object({
   item_id: reference.default(null),
   location_id: reference.default(null),
   owner_person_id: reference.default(null),
+  owner_faction_id: reference.default(null),
   quantity: quantity.default(1),
   durability: z.number().nullable().default(null),
 });
 const instanceUpdate = z
-  .object({ location_id: reference, owner_person_id: reference, quantity, durability: z.number().nullable() })
+  .object({ location_id: reference, owner_person_id: reference, owner_faction_id: reference, quantity, durability: z.number().nullable() })
   .partial();
 type InstanceRow = Prisma.ItemInstanceGetPayload<object>;
 
@@ -1096,6 +1100,21 @@ async function checkInstanceRefs(ownerId: string, input: Record<string, unknown>
     'That person is not one of yours',
     'owner_person_id',
   );
+  await checkOwned(
+    ownerId,
+    input.owner_faction_id,
+    (where) => prisma.faction.count({ where: { ...where, deletedAt: null } }),
+    'That faction is not one of yours',
+    'owner_faction_id',
+  );
+  refuseTwoOwners(input.owner_person_id, input.owner_faction_id);
+}
+
+/** An item is a person's or a faction's, never both (422), as the server's rpg_core has it. */
+export function refuseTwoOwners(person: unknown, faction: unknown): void {
+  if (typeof person === 'string' && typeof faction === 'string') {
+    throw validationError('An item is owned by a person or a faction, not both', 'owner_faction_id');
+  }
 }
 
 export const itemInstances: ResourceSpec<InstanceRow, z.infer<typeof instanceCreate>, z.infer<typeof instanceUpdate>> = {
@@ -1112,6 +1131,7 @@ export const itemInstances: ResourceSpec<InstanceRow, z.infer<typeof instanceCre
           ['item_id', 'itemId'],
           ['location_id', 'locationId'],
           ['owner_person_id', 'ownerPersonId'],
+          ['owner_faction_id', 'ownerFactionId'],
         ]),
       },
       orderBy: { createdAt: 'asc' },

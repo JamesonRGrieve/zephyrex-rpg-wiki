@@ -4,8 +4,9 @@ VTT: the wiki keeps an item's existence and whereabouts, the VTT its rules effec
 and where it is drawn on a scene).
 
 - An ItemInstance's location_id is where it lies; an EntityInventory row is who carries it now (de
-  facto); owner_person_id is whose it is (de jure). Taking, spending and dropping never change the
-  owner.
+  facto); owner_person_id (or owner_faction_id, an organisation's) is whose it is (de jure).
+  Taking, spending and dropping never change the owner; every read and take names the owner, so
+  rpg-ai can react to a theft (operator, 2026-11-29).
 - An instance owned by a person with no carry row and no location (a sheet's gear made before the
   VTT read EntityInventory) counts as carried by its owner; the first take, spend or drop that
   touches it writes the carry row.
@@ -34,6 +35,8 @@ class ItemHere(PlainModel):
     kind: Optional[str]
     quantity: int
     owner_person_id: Optional[str]
+    owner_faction_id: Optional[str] = Field(None, description="The owning organisation, when one owns it")
+    owner_name: Optional[str] = Field(None, description="The owner's name (the person's or the faction's), as the requester sees it")
     held_by: Optional[dict[str, str]] = Field(None, description="{type, id} of the record carrying it, if any")
 
 
@@ -49,6 +52,9 @@ class ItemTaken(PlainModel):
     item_instance_id: str = Field(..., description="The instance the person now carries (a merged stack's, when it merged)")
     taken: int
     left: int = Field(..., description="How many stayed where it was")
+    owner_person_id: Optional[str] = Field(None, description="Whose it is, unchanged by the take")
+    owner_faction_id: Optional[str] = Field(None, description="The owning organisation, unchanged by the take")
+    owner_name: Optional[str] = None
 
 
 class ItemSpent(PlainModel):
@@ -61,6 +67,13 @@ class ItemDropped(PlainModel):
     item_instance_id: str = Field(..., description="The instance now lying there (a merged stack's, when it merged)")
     dropped: int
     location_id: str
+
+
+def _faction_manager(model_registry: Any, requester_id: str) -> Any:
+    from zephyrex.extensions.rpg_core.BLL_RPGCore import _manager  # type: ignore[import-not-found]
+    from zephyrex.extensions.world_social.BLL_WorldSocial import FactionManager  # type: ignore[import-not-found]
+
+    return _manager(model_registry, requester_id, FactionManager)
 
 
 def _managers(model_registry: Any, requester_id: str) -> tuple[Any, Any, Any, Any]:
@@ -127,6 +140,31 @@ def _carried_by(instance: Any, holding: Optional[Any], person_id: str) -> Option
     return None
 
 
+def _owner_of(instance: Any) -> tuple[str, str]:
+    """(person id, faction id) of whose it is, "" for none: two instances stack only when equal."""
+    return str(instance.owner_person_id or ""), str(getattr(instance, "owner_faction_id", None) or "")
+
+
+class Owners:
+    """Owners' names by id, each read once as the requester (one they can't see has none)."""
+
+    def __init__(self, people: Any, factions: Any) -> None:
+        self.people, self.factions = people, factions
+        self.names: dict[tuple[str, str], Optional[str]] = {}
+
+    def name(self, instance: Any) -> Optional[str]:
+        person, faction = _owner_of(instance)
+        key = ("person", person) if person else ("faction", faction) if faction else None
+        if key is None:
+            return None
+        if key not in self.names:
+            try:
+                self.names[key] = str(_one(self.people if key[0] == "person" else self.factions, key[1]).name or "") or None
+            except HTTPException:
+                self.names[key] = None
+        return self.names[key]
+
+
 def _stackable(items: Any, item_id: Optional[str]) -> bool:
     if not item_id:
         return False
@@ -136,7 +174,7 @@ def _stackable(items: Any, item_id: Optional[str]) -> bool:
         return False
 
 
-def _shown(instance: Any, items: Any, holding: Optional[Any]) -> ItemHere:
+def _shown(instance: Any, items: Any, holding: Optional[Any], owners: Owners) -> ItemHere:
     name, kind = "", None
     if instance.item_id:
         try:
@@ -147,7 +185,15 @@ def _shown(instance: Any, items: Any, holding: Optional[Any]) -> ItemHere:
     held = {"type": str(holding.target_entity_type), "id": str(holding.target_entity_id)} if holding is not None else None
     amount = _quantity(holding.quantity) if holding is not None else _quantity(instance.quantity)
     return ItemHere(
-        item_instance_id=str(instance.id), item_id=instance.item_id, name=name, kind=kind, quantity=amount, owner_person_id=instance.owner_person_id, held_by=held
+        item_instance_id=str(instance.id),
+        item_id=instance.item_id,
+        name=name,
+        kind=kind,
+        quantity=amount,
+        owner_person_id=instance.owner_person_id,
+        owner_faction_id=getattr(instance, "owner_faction_id", None),
+        owner_name=owners.name(instance),
+        held_by=held,
     )
 
 
@@ -158,7 +204,8 @@ def items_at(model_registry: Any, requester_id: str, location_id: str, include_i
     from zephyrex.extensions.world_spatial.BLL_WorldSpatial import LocationManager  # type: ignore[import-not-found]
     from zephyrex.logic.AbstractLogicManager.models import FieldComparison
 
-    instances, holdings, items, _people = _managers(model_registry, requester_id)
+    instances, holdings, items, people = _managers(model_registry, requester_id)
+    owners = Owners(people, _faction_manager(model_registry, requester_id))
     places = _manager(model_registry, requester_id, LocationManager)
     _one(places, location_id)
     wanted = [location_id]
@@ -174,7 +221,7 @@ def items_at(model_registry: Any, requester_id: str, location_id: str, include_i
     for instance in lying:
         holding = _holding(holdings, str(instance.id))
         if holding is None or holding.target_entity_type in OPEN_HOLDERS:
-            shown[str(instance.id)] = _shown(instance, items, holding)
+            shown[str(instance.id)] = _shown(instance, items, holding, owners)
     for holding in held_here:
         if holding.target_entity_type != "location" or str(holding.item_instance_id) in shown:
             continue
@@ -182,7 +229,7 @@ def items_at(model_registry: Any, requester_id: str, location_id: str, include_i
             instance = _one(instances, holding.item_instance_id)
         except HTTPException:
             continue
-        shown[str(instance.id)] = _shown(instance, items, holding)
+        shown[str(instance.id)] = _shown(instance, items, holding, owners)
     return ItemsAt(items=sorted(shown.values(), key=lambda one: (one.name.casefold(), one.item_instance_id)))
 
 
@@ -197,6 +244,7 @@ def items_carried(model_registry: Any, requester_id: str, person_ids: list[str])
     instances, holdings, items, people = _managers(model_registry, requester_id)
     if not wanted:
         return ItemsCarried(items={})
+    owners = Owners(people, _faction_manager(model_registry, requester_id))
     visible = {str(row.id) for row in _live(people, [FieldComparison(people.Model, "id", "in", wanted)])}
     found: dict[str, list[ItemHere]] = {one: [] for one in wanted if one in visible}
     rows = [row for row in _live(holdings, [FieldComparison(holdings.Model, "target_entity_id", "in", sorted(visible))]) if row.target_entity_type == "person"] if visible else []
@@ -205,12 +253,12 @@ def items_carried(model_registry: Any, requester_id: str, person_ids: list[str])
             instance = _one(instances, holding.item_instance_id)
         except HTTPException:
             continue
-        found[str(holding.target_entity_id)].append(_shown(instance, items, holding))
+        found[str(holding.target_entity_id)].append(_shown(instance, items, holding, owners))
     owned = _live(instances, [FieldComparison(instances.Model, "owner_person_id", "in", sorted(visible))]) if visible else []
     for instance in owned:
         if instance.location_id or _holding(holdings, str(instance.id)) is not None:
             continue
-        found[str(instance.owner_person_id)].append(_shown(instance, items, None))
+        found[str(instance.owner_person_id)].append(_shown(instance, items, None, owners))
     for one in found.values():
         one.sort(key=lambda item: (item.name.casefold(), item.item_instance_id))
     return ItemsCarried(items=found)
@@ -218,20 +266,38 @@ def items_carried(model_registry: Any, requester_id: str, person_ids: list[str])
 
 def _split(instances: Any, instance: Any, amount: int) -> Any:
     """``amount`` of ``instance`` as an instance of its own (the original keeps the rest)."""
-    return instances.create(item_id=instance.item_id, owner_person_id=instance.owner_person_id, quantity=amount, durability=instance.durability)
+    return instances.create(
+        item_id=instance.item_id,
+        owner_person_id=instance.owner_person_id,
+        owner_faction_id=getattr(instance, "owner_faction_id", None),
+        quantity=amount,
+        durability=instance.durability,
+    )
 
 
 def take_item(model_registry: Any, requester_id: str, person_id: str, item_instance_id: str, quantity: Optional[int] = None) -> ItemTaken:
     """The person picks up an item lying somewhere (or in a place or container holding it): all of
     it, or ``quantity`` split off its stack. Refused (409) when another person or an organisation
-    carries it; the owner never changes."""
+    carries it; the owner never changes, and the answer names it (someone else's: a theft)."""
     instances, holdings, items, people = _managers(model_registry, requester_id)
     _one(people, person_id)
     instance = _one(instances, item_instance_id)
+    owner_name = Owners(people, _faction_manager(model_registry, requester_id)).name(instance)
+
+    def taken(instance_id: str, amount: int, left: int) -> ItemTaken:
+        return ItemTaken(
+            item_instance_id=instance_id,
+            taken=amount,
+            left=left,
+            owner_person_id=instance.owner_person_id,
+            owner_faction_id=getattr(instance, "owner_faction_id", None),
+            owner_name=owner_name,
+        )
+
     holding = _holding(holdings, item_instance_id)
     if _carried_by(instance, holding, person_id) is not None:
         # Already theirs to hand: nothing moves.
-        return ItemTaken(item_instance_id=item_instance_id, taken=0, left=0)
+        return taken(item_instance_id, 0, 0)
     if holding is not None and holding.target_entity_type not in OPEN_HOLDERS:
         raise HTTPException(status_code=409, detail=f"Carried by a {holding.target_entity_type}: not lying free to take")
     if holding is None and _carried_by(instance, None, str(instance.owner_person_id or "")) is not None and str(instance.owner_person_id) != person_id:
@@ -257,16 +323,16 @@ def take_item(model_registry: Any, requester_id: str, person_id: str, item_insta
                 stack = _one(instances, row.item_instance_id)
             except HTTPException:
                 continue
-            if str(stack.item_id) == str(instance.item_id) and str(stack.owner_person_id or "") == str(instance.owner_person_id or ""):
+            if str(stack.item_id) == str(instance.item_id) and _owner_of(stack) == _owner_of(instance):
                 total = _quantity(row.quantity) + amount
                 instances.update(id=str(stack.id), quantity=total)
                 holdings.update(id=str(row.id), quantity=total)
                 instances.delete(id=str(moving.id))
-                return ItemTaken(item_instance_id=str(stack.id), taken=amount, left=left)
+                return taken(str(stack.id), amount, left)
     if moving.location_id:
         moving = instances.update(id=str(moving.id), location_id=None)
     holdings.create(item_instance_id=str(moving.id), target_entity_type="person", target_entity_id=person_id, quantity=amount)
-    return ItemTaken(item_instance_id=str(moving.id), taken=amount, left=left)
+    return taken(str(moving.id), amount, left)
 
 
 def _carried_or_refused(instances: Any, holdings: Any, person_id: str, item_instance_id: str) -> tuple[Any, Optional[Any], int]:
@@ -328,7 +394,7 @@ def drop_item(
     # A stack of the same item and owner already lying free there takes it in.
     if _stackable(items, instance.item_id):
         for stack in _live(instances, location_id=place):
-            if str(stack.id) == str(moving.id) or str(stack.item_id) != str(instance.item_id) or str(stack.owner_person_id or "") != str(instance.owner_person_id or ""):
+            if str(stack.id) == str(moving.id) or str(stack.item_id) != str(instance.item_id) or _owner_of(stack) != _owner_of(instance):
                 continue
             if _holding(holdings, str(stack.id)) is not None:
                 continue
@@ -361,7 +427,7 @@ def give_item(model_registry: Any, requester_id: str, person_id: str, item_id: s
                 stack = _one(instances, row.item_instance_id)
             except HTTPException:
                 continue
-            if str(stack.item_id) == str(item_id) and str(stack.owner_person_id or "") == person_id:
+            if str(stack.item_id) == str(item_id) and _owner_of(stack) == (person_id, ""):
                 total = _quantity(row.quantity) + amount
                 instances.update(id=str(stack.id), quantity=total)
                 holdings.update(id=str(row.id), quantity=total)

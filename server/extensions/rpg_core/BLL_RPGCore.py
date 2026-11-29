@@ -59,6 +59,7 @@ from zephyrex.extensions.wiki_shared.Summary import summary  # type: ignore[impo
 from zephyrex.extensions.world_inventory.BLL_WorldInventory import (  # type: ignore[import-not-found]
     EntityInventoryManager,
     ItemInstanceManager,
+    ItemInstanceModel,
     ItemManager,
     ItemModel,
 )
@@ -977,6 +978,39 @@ class RPG_ItemModel(BaseModel):
         setting_id: Optional[StringSearchModel] = None
         canon_level: Optional[StringSearchModel] = None
         is_template: Optional[BooleanSearchModel] = None
+
+
+def _one_owner(model: Any) -> Any:
+    """An item has one owner: a person or a faction, never both."""
+    if getattr(model, "owner_person_id", None) and getattr(model, "owner_faction_id", None):
+        raise ValueError("An item is owned by a person or a faction, not both")
+    return model
+
+
+@extension_model(ItemInstanceModel)
+class RPG_ItemInstanceModel(BaseModel):
+    """An item owned by a faction (operator, 2026-11-29, via Zephyrex RPG: "the system should model
+    item ownership so that theft is appropriately reacted to"): a temple's candlesticks, a guild's
+    ledger. rpg_core adds it because world_inventory doesn't depend on world_social."""
+
+    owner_faction_id: Optional[str] = Field(None, description="FK → factions.id; whose it is when an organisation owns it (XOR owner_person_id)")
+
+    class Create(BaseModel):
+        owner_faction_id: Optional[str] = None
+
+        @model_validator(mode="after")
+        def _owner(self) -> Any:
+            return _one_owner(self)
+
+    class Update(BaseModel):
+        owner_faction_id: Optional[str] = None
+
+        @model_validator(mode="after")
+        def _owner(self) -> Any:
+            return _one_owner(self)
+
+    class Search(BaseModel):
+        owner_faction_id: Optional[StringSearchModel] = None
 
 
 # ---------------------------------------------------------------------------
@@ -3356,9 +3390,11 @@ def _copy_inventory(model_registry: Any, requester_id: str, kind: str, source_id
     for holding in carried:
         original = instances.get(id=holding.item_instance_id)
         owner = original.owner_person_id
+        faction = getattr(original, "owner_faction_id", None)
         fresh = instances.create(
             item_id=original.item_id,
             owner_person_id=copy_id if owner == source_id else owner,
+            owner_faction_id=copy_id if faction == source_id else faction,
             quantity=original.quantity,
             durability=original.durability,
         )
@@ -3503,7 +3539,7 @@ def remove_campaign_records(model_registry: Any, requester_id: str, campaign_ids
         holdings = _manager(model_registry, requester_id, EntityInventoryManager)
         drop("entityinventory", holdings, [str(row.id) for row in touching(holdings, ("target_entity_id",), record_ids)])
         instances = _manager(model_registry, requester_id, ItemInstanceManager)
-        drop("iteminstance", instances, [str(row.id) for row in touching(instances, ("owner_person_id", "location_id"), record_ids)])
+        drop("iteminstance", instances, [str(row.id) for row in touching(instances, ("owner_person_id", "owner_faction_id", "location_id"), record_ids)])
         if _serves(model_registry, "metadata"):
             from zephyrex.extensions.metadata.BLL_Metadata import MetadataManager  # type: ignore[import-not-found]
 
@@ -3877,7 +3913,7 @@ def _copy_carried(model_registry: Any, requester_id: str, record_ids: list[str],
     holdings = _manager(model_registry, requester_id, EntityInventoryManager)
     instances = _manager(model_registry, requester_id, ItemInstanceManager)
     held = touching(holdings, ("target_entity_id",), record_ids)
-    owned = touching(instances, ("owner_person_id", "location_id"), record_ids)
+    owned = touching(instances, ("owner_person_id", "owner_faction_id", "location_id"), record_ids)
     wanted = {str(row.item_instance_id) for row in held} - {str(row.id) for row in owned}
     extra = touching(instances, ("id",), sorted(wanted)) if wanted else []
     copy_rows(instances, owned + extra, copying)

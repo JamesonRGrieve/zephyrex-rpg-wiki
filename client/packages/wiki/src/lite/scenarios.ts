@@ -133,10 +133,11 @@ export async function instantiateCampaign(
       assign(rows);
       copied.push([model, rows]);
     }
-    // What the copied records carry: item instances held or owned, then what holds them.
+    // What the copied records carry: item instances held, owned (by a person or a faction) or lying
+    // at a copied place, then what holds them.
     const holdings = await tableOf(tables, 'entityInventory').findMany({ where: { createdById: ownerId, targetEntityId: { in: [...ids.keys()] } } });
     const held = holdings.map((one) => String(one.itemInstanceId));
-    const instances = await tableOf(tables, 'itemInstance').findMany({ where: { createdById: ownerId, OR: [{ ownerPersonId: { in: [...ids.keys()] } }, { id: { in: held } }] } });
+    const instances = await tableOf(tables, 'itemInstance').findMany({ where: { createdById: ownerId, OR: [{ ownerPersonId: { in: [...ids.keys()] } }, { ownerFactionId: { in: [...ids.keys()] } }, { locationId: { in: [...ids.keys()] } }, { id: { in: held } }] } });
     assign(instances);
     assign(holdings);
     copied.push(['itemInstance', instances], ['entityInventory', holdings]);

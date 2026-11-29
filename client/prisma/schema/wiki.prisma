@@ -222,16 +222,17 @@ model Item {
 
 /// One item in the world: where it is, whose it is (de jure), how many.
 model ItemInstance {
-  id            String   @id @default(uuid())
-  createdById   String
-  itemId        String?
-  locationId    String?
-  ownerPersonId String?
-  quantity      Int      @default(1)
-  durability    Float?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime
-  updatedById   String?
+  id             String   @id @default(uuid())
+  createdById    String
+  itemId         String?
+  locationId     String?
+  ownerPersonId  String?
+  ownerFactionId String?
+  quantity       Int      @default(1)
+  durability     Float?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime
+  updatedById    String?
 
   @@index([createdById])
   @@index([itemId])
