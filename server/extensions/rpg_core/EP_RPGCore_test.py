@@ -327,7 +327,7 @@ class TestWorldEntities:
         assert by_name["Harbour"] | {"updated_at": None} == {
             "id": harbour["id"], "kind": "location", "name": "Harbour", "aliases": [], "summary": "A port city.",
             "picture": None, "updated_at": None, "deleted": False, "setting_id": None, "canon": False, "canon_level": None,
-            "keywords": [], "voice": None, "tts_voice": None, "person_kind": None, "unnamed_as": None, "gender": None, "routine": None, "motivations": None, "invariants": None, "tags": [], "relationships": None, "lore": None, "provenance": "homebrew", "source": None, "gm_only": False, "location_id": None, "parent_id": None,
+            "keywords": [], "voice": None, "tts_voice": None, "person_kind": None, "unnamed_as": None, "gender": None, "routine": None, "motivations": None, "invariants": None, "tags": [], "relationships": None, "lore": None, "provenance": "homebrew", "source": None, "gm_only": False, "location_id": None, "parent_id": None, "overlay_links": None,
         }
         assert page["next"] is None
 
@@ -2576,3 +2576,58 @@ class TestGiveItem:
                 assert error.status_code in (404, 422), bad
             else:
                 raise AssertionError(bad)
+
+
+class TestCampaignOverlays:
+    """Operator, 2026-11-30: "Build the overlay". A campaign's overlay on one of its setting's canon
+    records: canon stays as every campaign shares it; the campaign reads its own entry and links."""
+
+    def test_an_overlay_is_its_campaigns_reading_of_a_canon_record(self, server: TestClient, person: Any, other: Any) -> None:
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        realm = _create(server, person, "setting", name="Overlay Realms")
+        coast = _create(server, person, "location", name="The Sword Coast", kind="region", setting_id=realm["id"], entry=[{"type": "p", "children": [{"text": "A long coast."}]}])
+        scenario = _create(server, person, "campaign", name="Antler Overlay", setting_id=realm["id"], is_scenario=True)
+        apart = _create(server, person, "campaign", name="Elsewhere Overlay", setting_id=realm["id"])
+        town = _create(server, person, "location", name="Iriaebor", kind="city", campaign_id=scenario["id"])
+        _create(server, person, "person", name="Rider", kind="pc", campaign_id=scenario["id"])
+        entry = [{"type": "p", "children": [{"text": "Roads run to "}, {"type": "mention", "target_entity_type": "location", "target_entity_id": town["id"], "children": [{"text": "Iriaebor"}]}, {"text": "."}]}]
+        links = [{"name": "Iriaebor", "target_entity_type": "location", "target_entity_id": town["id"]}]
+        overlay = _create(server, person, "campaign_overlay", campaign_id=scenario["id"], target_entity_type="location", target_entity_id=coast["id"], entry=entry, links=links)
+        assert overlay["description"] == "Roads run to Iriaebor."
+        # One per campaign and record; only on canon of the campaign's own setting; only its GM.
+        again = server.post("/v1/campaign_overlay", json={"campaign_overlay": {"campaign_id": scenario["id"], "target_entity_type": "location", "target_entity_id": coast["id"]}}, headers=_headers(person))
+        assert again.status_code == 409, again.text
+        own_record = server.post("/v1/campaign_overlay", json={"campaign_overlay": {"campaign_id": scenario["id"], "target_entity_type": "location", "target_entity_id": town["id"]}}, headers=_headers(person))
+        assert own_record.status_code == 422, own_record.text
+        stranger = server.post("/v1/campaign_overlay", json={"campaign_overlay": {"campaign_id": scenario["id"], "target_entity_type": "location", "target_entity_id": coast["id"]}}, headers=_headers(other))
+        assert stranger.status_code in (403, 404), stranger.text
+        bad_links = server.post("/v1/campaign_overlay", json={"campaign_overlay": {"campaign_id": apart["id"], "target_entity_type": "location", "target_entity_id": coast["id"], "links": [{"name": "X", "target_entity_type": "planet", "target_entity_id": "1"}]}}, headers=_headers(person))
+        assert bad_links.status_code == 422, bad_links.text
+        # Canon unchanged; the campaign's sync reads its overlay, another campaign's doesn't.
+        assert server.get(f"/v1/location/{coast['id']}", headers=_headers(person)).json()["location"]["description"] == "A long coast."
+        sync = loaded_ability(registry, "rpg_core", "world_entities")
+        [read] = [one for one in sync(registry, str(person.id), scenario["id"], include_setting=True)["world_entities"] if one["id"] == coast["id"]]
+        assert (read["summary"], read["overlay_links"]) == ("Roads run to Iriaebor.", links)
+        [plain] = [one for one in sync(registry, str(person.id), apart["id"], include_setting=True)["world_entities"] if one["id"] == coast["id"]]
+        assert (plain["summary"], plain["overlay_links"]) == ("A long coast.", None)
+        overlays = loaded_ability(registry, "rpg_core", "campaign_overlays")
+        [listed] = overlays(registry, str(person.id), scenario["id"])["overlays"]
+        assert (listed["target_entity_id"], listed["entry"], listed["links"]) == (coast["id"], entry, links)
+        assert overlays(registry, str(person.id), scenario["id"], [town["id"]])["overlays"] == []
+        # A start takes the overlay as the playthrough's own, its links turned to the copies.
+        start = _start(server, person, scenario["id"])
+        assert start["state"] == "done", start
+        [copied_town] = [one for one in _rows(server.get(f"/v1/location?campaign_id={start['campaign_id']}", headers=_headers(person)).json()) if one["name"] == "Iriaebor"]
+        [copied] = overlays(registry, str(person.id), start["campaign_id"])["overlays"]
+        assert copied["target_entity_id"] == coast["id"]
+        assert copied["links"] == [{"name": "Iriaebor", "target_entity_type": "location", "target_entity_id": copied_town["id"]}]
+        assert copied["entry"][0]["children"][1]["target_entity_id"] == copied_town["id"]
+        # Removing the playthrough's records takes its overlay; the scenario's stays.
+        from zephyrex.extensions.rpg_core.BLL_RPGCore import remove_campaign_records  # type: ignore[import-not-found]
+
+        removed = remove_campaign_records(registry, str(person.id), [start["campaign_id"]])
+        assert removed.removed.get("campaignoverlay") == 1, removed.removed
+        assert overlays(registry, str(person.id), start["campaign_id"])["overlays"] == []
+        assert len(overlays(registry, str(person.id), scenario["id"])["overlays"]) == 1

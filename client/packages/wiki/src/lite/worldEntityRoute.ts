@@ -17,11 +17,14 @@ import {
   type EntityRow,
   entityOf,
   MAX_LIMIT,
+  type OverlayLink,
   pageOf,
   readCursor,
   WORLD_ENTITY_KINDS,
+  type WorldEntity,
   type WorldEntityKind,
 } from './worldEntities';
+import { summary } from '../lib/summary';
 import { seenBy } from './worldRecords';
 import { EntityIdsError, entityIds } from '../lib/entityIds';
 import { GM_ONLY_PROPERTY } from '../contract';
@@ -176,6 +179,24 @@ async function byId(ownerId: string, text: string): Promise<NextResponse> {
   return NextResponse.json({ world_entities: await withTagsAndTies(ownerId, await withSecrecy(found)), next: null });
 }
 
+/** Each canon entity as the campaign reads it (its overlay, operator 2026-11-30), as the server's
+ * _with_overlays: the overlay's summary for canon's, and the names the campaign resolves for it. */
+async function withOverlays(ownerId: string, campaignId: string, entities: WorldEntity[]): Promise<WorldEntity[]> {
+  const canon = entities.filter((one) => one.canon && !one.deleted).map((one) => one.id);
+  if (canon.length === 0) return entities;
+  const rows = await prisma.campaignOverlay.findMany({ where: { createdById: ownerId, campaignId, targetEntityId: { in: canon } } });
+  const byTarget = new Map(rows.map((row) => [row.targetEntityId, row]));
+  return entities.map((entity) => {
+    const overlay = entity.canon ? byTarget.get(entity.id) : undefined;
+    if (overlay === undefined) return entity;
+    return {
+      ...entity,
+      summary: overlay.entry === null ? entity.summary : summary(overlay.description),
+      overlay_links: overlay.links === null ? [] : (JSON.parse(overlay.links) as OverlayLink[]),
+    };
+  });
+}
+
 export async function worldEntityGet(request: NextRequest): Promise<NextResponse> {
   try {
     const owner = await localOwner(request);
@@ -222,7 +243,8 @@ export async function worldEntityGet(request: NextRequest): Promise<NextResponse
       ),
     );
     const page = pageOf(rows.flat(), after, limit);
-    return NextResponse.json({ ...page, world_entities: await withTagsAndTies(owner.id, await withSecrecy(page.world_entities)) });
+    const shown = await withTagsAndTies(owner.id, await withSecrecy(page.world_entities));
+    return NextResponse.json({ ...page, world_entities: campaignId !== null && canonOf !== null ? await withOverlays(owner.id, campaignId, shown) : shown });
   } catch (error) {
     return apiErrorResponse(error);
   }

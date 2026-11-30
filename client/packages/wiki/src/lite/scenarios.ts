@@ -141,6 +141,10 @@ export async function instantiateCampaign(
     assign(instances);
     assign(holdings);
     copied.push(['itemInstance', instances], ['entityInventory', holdings]);
+    // The scenario's overlays on its setting's canon (operator, 2026-11-30), the playthrough's own.
+    const overlays = await tableOf(tables, 'campaignOverlay').findMany({ where: { createdById: ownerId, campaignId: source.id } });
+    assign(overlays);
+    copied.push(['campaignOverlay', overlays]);
 
     const stamp = new Date();
     const [scenario] = await tableOf(tables, 'campaign').findMany({ where: { id: source.id } });

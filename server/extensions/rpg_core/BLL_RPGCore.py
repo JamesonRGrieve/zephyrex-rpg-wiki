@@ -1598,6 +1598,9 @@ class WorldEntity(PlainModel):
     # organisation's) parent in its tree: who's present in a scene is who's at its place or inside it.
     location_id: Optional[str] = None
     parent_id: Optional[str] = None
+    # A canon record's overlay for the campaign asked about (world_entities with include_setting;
+    # operator, 2026-11-30): the names that campaign resolves for it; none without one.
+    overlay_links: Optional[list[dict[str, str]]] = None
 
 
 class WorldEntitiesPage(PlainModel):
@@ -1905,7 +1908,27 @@ def world_entities(
     if include_setting and setting_id:
         excluded = era_excluded(model_registry, requester_id, str(campaign.id))
         found += _gather(model_registry, requester_id, wanted, {"setting_id": setting_id}, True, start, floor, limit, excluded)
-    return _paged(found, limit, model_registry, requester_id)
+    page = _paged(found, limit, model_registry, requester_id)
+    if include_setting and setting_id:
+        _with_overlays(page, model_registry, requester_id, campaign_id)
+    return page
+
+
+def _with_overlays(page: WorldEntitiesPage, model_registry: Any, requester_id: str, campaign_id: str) -> None:
+    """Each canon entity on the page as the campaign reads it (its overlay, operator 2026-11-30):
+    the overlay's summary for canon's, and the names the campaign resolves for it. An overlay's own
+    change doesn't move its record in the sync: campaign_overlays reads them all."""
+    canon = [one for one in page.world_entities if one.canon and not one.deleted]
+    if not canon:
+        return
+    overlays = {one.target_entity_id: one for one in campaign_overlays(model_registry, requester_id, campaign_id, [one.id for one in canon]).overlays}
+    for entity in canon:
+        overlay = overlays.get(entity.id)
+        if overlay is None:
+            continue
+        if overlay.summary is not None:
+            entity.summary = overlay.summary
+        entity.overlay_links = overlay.links
 
 
 def era_excluded(model_registry: Any, requester_id: str, campaign_id: str) -> frozenset[str]:
@@ -2407,6 +2430,172 @@ def _fact_holds(context: HookContext) -> None:
 
 
 hook_bll(KnownFactManager, timing=HookTiming.BEFORE, priority=20)(_fact_holds)
+
+
+# ---------------------------------------------------------------------------
+# A campaign's overlay on a setting record (operator, 2026-11-30: "Build the overlay"): what one
+# campaign adds to a canon record, canon itself left as every campaign shares it. A setting-wide
+# vault note (Faerûn) links places only one campaign has (the Split Antler's Iriaebor); that
+# campaign's overlay holds the entry as it reads there, those links resolved, and the names it
+# resolves (the chart's pins' targets among them). Readers use it for the campaign in play: the
+# wiki's page, world_entities with include_setting, and campaign_overlays for VTT and rpg-ai. It
+# takes its access from its campaign (its players read it, its GM writes it).
+# ---------------------------------------------------------------------------
+
+MAX_OVERLAY_LINKS = int(LIMITS["overlay_links"])
+MAX_NAME = int(LIMITS["name_characters"])
+
+
+def overlay_links_text(value: Any) -> Optional[str]:
+    """An overlay's links as stored: compact JSON text of [{name, target_entity_type,
+    target_entity_id}], each a name the campaign resolves for the record; none is none."""
+    if value is None:
+        return None
+    loaded = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(loaded, list) or len(loaded) > MAX_OVERLAY_LINKS:
+        raise ValueError(f"An overlay's links are a list of at most {MAX_OVERLAY_LINKS}")
+    links = []
+    for one in loaded:
+        if not isinstance(one, dict):
+            raise ValueError("Each link is {name, target_entity_type, target_entity_id}")
+        name, kind, target = (str(one.get(key) or "").strip() for key in ("name", "target_entity_type", "target_entity_id"))
+        if not name or len(name) > MAX_NAME or kind not in ENTITY_TYPES or not target:
+            raise ValueError(f"Each link names a record (a name of at most {MAX_NAME} characters, and a type: {', '.join(ENTITY_TYPES)})")
+        links.append({"name": name, "target_entity_type": kind, "target_entity_id": target})
+    return json.dumps(links, ensure_ascii=False, separators=(",", ":"))
+
+
+class CampaignOverlayModel(ApplicationModel.Optional, UpdateMixinModel.Optional, metaclass=ModelMeta):
+    """One campaign's overlay on one of its setting's canon records: the entry as that campaign
+    reads it (none: canon's), and the names it resolves for the record."""
+
+    Manager: ClassVar[Type["CampaignOverlayManager"]] = None
+    table_comment: ClassVar[str] = "A campaign's overlay on one of its setting's canon records: its entry and links as that campaign reads them."
+    permission_references: ClassVar[list[str]] = ["campaign"]
+
+    campaign_id: Optional[str] = Field(None, description="FK → campaigns.id; the campaign whose overlay it is")
+    target_entity_type: Optional[str] = Field(None, description="The canon record's type: contract/wiki.json entity_types")
+    target_entity_id: Optional[str] = Field(None, description="The canon record it overlays")
+    entry: Optional[str] = Field(None, description="The record's entry as the campaign reads it (Plate JSON text); none: canon's")
+    description: Optional[str] = Field(None, description="The overlay entry's plain-text copy")
+    links: Optional[str] = Field(None, description="JSON [{name, target_entity_type, target_entity_id}]: the names the campaign resolves for the record")
+
+    class Create(BaseModel):
+        campaign_id: str = Field(...)
+        target_entity_type: str = Field(...)
+        target_entity_id: str = Field(...)
+        entry: Optional[Any] = None
+        description: Optional[str] = None
+        links: Optional[Any] = None
+
+        _links = field_validator("links")(overlay_links_text)
+
+        @model_validator(mode="after")
+        def _entry(self) -> Any:
+            return with_entry_text(self)
+
+    class Update(BaseModel):
+        entry: Optional[Any] = None
+        description: Optional[str] = None
+        links: Optional[Any] = None
+
+        _links = field_validator("links")(overlay_links_text)
+
+        @model_validator(mode="after")
+        def _entry(self) -> Any:
+            return with_entry_text(self)
+
+    class Search(ApplicationModel.Search):
+        campaign_id: Optional[StringSearchModel] = None
+        target_entity_type: Optional[StringSearchModel] = None
+        target_entity_id: Optional[StringSearchModel] = None
+
+
+class CampaignOverlayManager(AbstractBLLManager, RouterMixin):
+    _model = CampaignOverlayModel
+
+
+CampaignOverlayModel.Manager = CampaignOverlayManager
+
+
+def _overlay_managers() -> dict[str, Any]:
+    return {
+        "location": LocationManager,
+        "person": PersonManager,
+        "faction": FactionManager,
+        "item": ItemManager,
+        "journal": JournalManager,
+        "hook": HookManager,
+    }
+
+
+def _overlay_holds(context: HookContext) -> None:
+    """An overlay: by the campaign's GM, on a canon record of the campaign's own setting, one per
+    campaign and record (409 for a second)."""
+    from zephyrex.lib.RecordTarget import can_edit
+
+    if context.method_name != "create":
+        return
+    registry, requester = context.manager.model_registry, str(context.manager.requester.id)
+    campaign_id, kind, target_id = (context.kwarg(key, default=None) for key in ("campaign_id", "target_entity_type", "target_entity_id"))
+    if not campaign_id or not target_id:
+        raise HTTPException(status_code=422, detail="Name the campaign and the canon record it overlays")
+    if kind not in ENTITY_TYPES:
+        raise HTTPException(status_code=422, detail=f"A record's type is one of: {', '.join(ENTITY_TYPES)}")
+    if not can_edit(registry, requester, "campaign", str(campaign_id)):
+        raise HTTPException(status_code=403, detail="Only the campaign's GM writes its overlay")
+    campaign = _manager(registry, requester, CampaignManager).get(id=str(campaign_id))
+    try:
+        record = _manager(registry, requester, _overlay_managers()[kind]).get(id=str(target_id))
+    except HTTPException:
+        record = None
+    setting = getattr(campaign, "setting_id", None)
+    if record is None or getattr(record, "campaign_id", None) or not setting or str(getattr(record, "setting_id", "") or "") != str(setting):
+        raise HTTPException(status_code=422, detail="An overlay is on a canon record of the campaign's own setting")
+    held = context.manager.list(campaign_id=str(campaign_id), target_entity_id=str(target_id)) or []
+    if any(not getattr(row, "deleted_at", None) for row in held):
+        raise HTTPException(status_code=409, detail="This campaign already has an overlay on that record")
+
+
+hook_bll(CampaignOverlayManager, timing=HookTiming.BEFORE, priority=20)(_overlay_holds)
+
+
+class CampaignOverlay(PlainModel):
+    target_entity_type: str
+    target_entity_id: str
+    entry: Optional[list[Any]] = Field(None, description="The record's entry as the campaign reads it (Plate); none: canon's")
+    summary: Optional[str] = Field(None, description="Its one line, from the overlay's entry; none: canon's")
+    links: list[dict[str, str]] = Field(..., description="[{name, target_entity_type, target_entity_id}]: the names the campaign resolves for the record")
+
+
+class CampaignOverlays(PlainModel):
+    overlays: list[CampaignOverlay]
+
+
+def _overlay_of(row: Any) -> CampaignOverlay:
+    entry = json.loads(row.entry) if getattr(row, "entry", None) else None
+    return CampaignOverlay(
+        target_entity_type=str(row.target_entity_type),
+        target_entity_id=str(row.target_entity_id),
+        entry=entry,
+        summary=summary(getattr(row, "description", None)) if entry is not None else None,
+        links=json.loads(row.links) if getattr(row, "links", None) else [],
+    )
+
+
+def campaign_overlays(model_registry: Any, requester_id: str, campaign_id: str, ids: Optional[list[str]] = None) -> CampaignOverlays:
+    """The campaign's overlays on its setting's canon (all, or those on ``ids``), under the
+    requester's access: what VTT and rpg-ai read for the campaign in play."""
+    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
+
+    _manager(model_registry, requester_id, CampaignManager).get(id=campaign_id)
+    overlays = _manager(model_registry, requester_id, CampaignOverlayManager)
+    filters = [FieldComparison(overlays.Model, "campaign_id", "eq", campaign_id), *_not_deleted(overlays)]
+    if ids is not None:
+        if not ids:
+            return CampaignOverlays(overlays=[])
+        filters.append(FieldComparison(overlays.Model, "target_entity_id", "in", list(dict.fromkeys(ids))))
+    return CampaignOverlays(overlays=[_overlay_of(row) for row in _every(overlays, filters)])
 
 
 class KnownFactLearned(PlainModel):
@@ -3552,6 +3741,8 @@ def remove_campaign_records(model_registry: Any, requester_id: str, campaign_ids
             drop("attachment", links, [str(row.id) for row in touching(links, ("target_entity_id",), record_ids)])
     facts = _manager(model_registry, requester_id, KnownFactManager)
     drop("knownfact", facts, [str(row.id) for row in facts.list(filters=[FieldComparison(facts.Model, "campaign_id", "in", campaign_ids)]) or []])
+    overlays = _manager(model_registry, requester_id, CampaignOverlayManager)
+    drop("campaignoverlay", overlays, [str(row.id) for row in overlays.list(filters=[FieldComparison(overlays.Model, "campaign_id", "in", campaign_ids)]) or []])
     moves = _manager(model_registry, requester_id, PersonMoveManager)
     drop("personmove", moves, [str(row.id) for row in moves.list(filters=[FieldComparison(moves.Model, "campaign_id", "in", campaign_ids)]) or []])
     # Other extensions' rows on these records (VTT's sheets' traits, scenes and tokens) go through
@@ -3843,6 +4034,10 @@ def _instantiate(model_registry: Any, requester_id: str, campaigns: Any, source:
         copy_rows(manager, rows, copying)
     progress(START_STEPS[step + 1], step + 1, str(made.id))
     _copy_carried(model_registry, requester_id, record_ids, copying, copy_rows, touching)
+    # The scenario's overlays on its setting's canon, the playthrough's own (its links and entry's
+    # mentions turned to the copies).
+    overlays = _manager(model_registry, requester_id, CampaignOverlayManager)
+    copy_rows(overlays, touching(overlays, ("campaign_id",), [source_campaign_id], live=True), copying)
     _copy_record_extras(model_registry, requester_id, record_ids, copying, lambda offset: progress(START_STEPS[step + 2 + offset], step + 2 + offset, str(made.id)))
     progress(START_STEPS[step + 4], step + 4, str(made.id))
     finish(copying)

@@ -353,6 +353,19 @@ export const knownFactSchema = z.object({
 });
 export type KnownFact = z.infer<typeof knownFactSchema>;
 
+export const campaignOverlaySchema = z.object({
+  ...versioned,
+  campaign_id: z.string(),
+  target_entity_type: z.string(),
+  target_entity_id: z.string(),
+  entry: z.string().nullable(),
+  description: z.string().nullish(),
+  links: z.string().nullable(),
+});
+export type CampaignOverlay = z.infer<typeof campaignOverlaySchema>;
+/** A name the campaign resolves for the record (an overlay's links, stored as JSON text). */
+export type OverlayLink = { name: string; target_entity_type: string; target_entity_id: string };
+
 type Versioned = { id: string; created_at: string; updated_at: string | null };
 /** What a write may set: a record's own fields (and, for write-only fields, `Extra`). */
 export type Fields<T extends Versioned, Extra = object> = Partial<Omit<T, keyof Versioned>> & Extra;
@@ -511,3 +524,8 @@ export const knownFacts = resource<
   KnownFact,
   Pick<KnownFact, 'person_id' | 'target_entity_type' | 'target_entity_id'> & Fields<KnownFact>
 >('known_fact', 'known_facts', knownFactSchema);
+/** A campaign's overlay on one of its setting's canon records (rpg_core 026; operator, 2026-11-30). */
+export const campaignOverlays = resource<
+  CampaignOverlay,
+  Pick<CampaignOverlay, 'campaign_id' | 'target_entity_type' | 'target_entity_id'> & Fields<CampaignOverlay, { links?: OverlayLink[] | null; entry?: unknown }>
+>('campaign_overlay', 'campaign_overlays', campaignOverlaySchema);

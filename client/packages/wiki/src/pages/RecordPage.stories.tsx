@@ -2,7 +2,7 @@
 import type { Meta, StoryObj } from '@storybook/nextjs';
 import { expect, within } from 'storybook/test';
 import { withSignedIn, withZephyrexApi } from 'zephyrex/testing';
-import { CAMPAIGN_ID, PLAYTHROUGH_ID, wikiHandlers } from '../testing/wiki.mocks';
+import { CAMPAIGN_ID, PLAYTHROUGH_ID, SETTING_SCOPE, wikiHandlers } from '../testing/wiki.mocks';
 import { RecordPage } from './RecordPage';
 
 const meta: Meta<typeof RecordPage> = {
@@ -25,7 +25,46 @@ export const Person: Story = {
   },
 };
 
-/** A hook's page. */
+/** A setting's canon place read in a campaign that has an overlay on it (operator, 2026-11-30:
+ * "Build the overlay"): the campaign's own entry, naming its own place; canon's elsewhere. */
+export const CanonInACampaign: Story = {
+  args: { kind: 'location', id: 'location-4' },
+  parameters: {
+    msw: {
+      handlers: wikiHandlers({
+        rows: {
+          campaign_overlay: [
+            {
+              id: 'campaign_overlay-1',
+              campaign_id: CAMPAIGN_ID,
+              target_entity_type: 'location',
+              target_entity_id: 'location-4',
+              entry: JSON.stringify([{ type: 'p', children: [{ text: 'Dark for twenty years; its keeper now lives at ' }, { type: 'mention', target_entity_type: 'location', target_entity_id: 'location-3', children: [{ text: 'The Lantern House' }] }, { text: '.' }] }]),
+              description: 'Dark for twenty years; its keeper now lives at The Lantern House.',
+              links: JSON.stringify([{ name: 'The Lantern House', target_entity_type: 'location', target_entity_id: 'location-3' }]),
+            },
+          ],
+        },
+      }),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByRole('heading', { level: 1, name: 'The Old Lighthouse' })).toBeInTheDocument();
+    await expect(await canvas.findByText(/its keeper now lives at/)).toBeInTheDocument();
+    await expect(canvas.queryByText('Canon: dark for twenty years.')).not.toBeInTheDocument();
+  },
+};
+
+/** The same canon place read in its setting: canon's own entry, no overlay. */
+export const CanonInItsSetting: Story = {
+  args: { world: SETTING_SCOPE, kind: 'location', id: 'location-4' },
+  play: async ({ canvasElement }) => {
+    await expect(await within(canvasElement).findByText('Canon: dark for twenty years.')).toBeInTheDocument();
+  },
+};
+
+/** A hook's page.
 export const Hook: Story = {
   args: { kind: 'hook', id: 'hook-1' },
   play: async ({ canvasElement }) => {

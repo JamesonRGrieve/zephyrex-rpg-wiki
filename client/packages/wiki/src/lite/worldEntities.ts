@@ -104,7 +104,13 @@ export interface WorldEntity {
   location_id: string | null;
   /** A place's (or an organisation's) parent in its tree. */
   parent_id: string | null;
+  /** A canon record's overlay for the campaign asked about (include_setting; operator, 2026-11-30):
+   * the names that campaign resolves for it; null without one. */
+  overlay_links: OverlayLink[] | null;
 }
+
+/** A name a campaign resolves for a canon record (its overlay's links). */
+export type OverlayLink = { name: string; target_entity_type: string; target_entity_id: string };
 
 export const DEFAULT_LIMIT = 100;
 export const MAX_LIMIT = 500;
@@ -156,6 +162,8 @@ export function entityOf(kind: WorldEntityKind, row: EntityRow): WorldEntity {
     invariants: kind === 'person' ? storedInvariants(row.invariants) : null,
     location_id: kind === 'person' ? (row.locationId ?? null) : null,
     parent_id: kind === 'location' || kind === 'faction' ? (row.parentId ?? null) : null,
+    // Set by the route from the campaign's overlay, for a canon record read with its campaign.
+    overlay_links: null,
   };
 }
 

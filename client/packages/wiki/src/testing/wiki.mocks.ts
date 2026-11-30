@@ -10,6 +10,7 @@ import { http, HttpResponse, type RequestHandler } from 'msw';
 import { z } from 'zod';
 import { restTable, serverExtensions } from 'zephyrex/testing/msw';
 import {
+  campaignOverlays,
   carried,
   dispositions,
   entityStatuses,
@@ -152,6 +153,7 @@ const RESOURCES: readonly ResourceHooks<Row & { created_at: string; updated_at: 
   dispositions,
   relationInfluences,
   knownFacts,
+  campaignOverlays,
 ] as unknown as readonly ResourceHooks<Row & { created_at: string; updated_at: string | null }, object, object>[];
 
 /**

@@ -53,6 +53,7 @@ describe('entityOf', () => {
       invariants: null,
       location_id: null,
       parent_id: null,
+      overlay_links: null,
     });
     expect(entityOf('item', row('i1', '2026-11-20T13:00:00Z', '2026-11-20T13:00:00Z')).deleted).toBe(true);
   });

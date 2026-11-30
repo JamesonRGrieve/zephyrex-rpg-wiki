@@ -30,6 +30,7 @@ INJECTED = {
     "item_instances": {"owner_faction_id"},
 }
 FOREIGN_KEYS = {
+    ("campaign_overlays", "campaign_id"): "campaigns",
     ("item_instances", "owner_faction_id"): "factions",
     ("persons", "setting_id"): "settings",
     ("locations", "setting_id"): "settings",
@@ -138,7 +139,7 @@ def test_the_migrations_build_every_declared_table_and_column(database: sqlite3.
 
 def test_each_extension_owns_its_tables(database: sqlite3.Connection) -> None:
     tables = {row[0] for row in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    assert {"campaigns", "locations", "factions", "items", "item_instances", "entity_inventories", "journals", "entity_posts", "hooks", "hook_dependencies", "person_hooks", "faction_hooks", "taxons", "entity_taxons", "statuses", "entity_statuses", "dispositions", "relation_influences", "settings", "property_kits"} <= tables
+    assert {"campaigns", "locations", "factions", "items", "item_instances", "entity_inventories", "journals", "entity_posts", "hooks", "hook_dependencies", "person_hooks", "faction_hooks", "taxons", "entity_taxons", "statuses", "entity_statuses", "dispositions", "relation_influences", "settings", "property_kits", "campaign_overlays"} <= tables
 
 
 def test_settings_006_indexes_unique_slugs_and_seeds_the_systems_settings(database: sqlite3.Connection) -> None:

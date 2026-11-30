@@ -127,6 +127,7 @@ def _held(model_registry: Any, setting: Any) -> Held:
         CampaignManager,
         EntityInventoryManager,
         ItemInstanceManager,
+        CampaignOverlayManager,
         KnownFactManager,
         PersonMoveManager,
         _every,
@@ -174,7 +175,7 @@ def _held(model_registry: Any, setting: Any) -> Held:
         from zephyrex.extensions.attachments.BLL_Attachments import AttachmentManager  # type: ignore[import-not-found]
 
         hanging(_manager(model_registry, root, AttachmentManager), ("target_entity_id",))
-    for manager_class in (KnownFactManager, PersonMoveManager):
+    for manager_class in (KnownFactManager, PersonMoveManager, CampaignOverlayManager):
         manager = _manager(model_registry, root, manager_class)
         dependents.append((manager, _every(manager, [FieldComparison(manager.Model, "campaign_id", "in", scenario_ids)], live=True) if scenario_ids else []))
     return Held(setting=setting, scenarios=scenarios, records=records, dependents=dependents)
@@ -312,6 +313,7 @@ def _every_table(model_registry: Any) -> list[Any]:
         CampaignStartManager,
         EntityInventoryManager,
         ItemInstanceManager,
+        CampaignOverlayManager,
         KnownFactManager,
         PersonMoveManager,
         _manager,
@@ -321,7 +323,7 @@ def _every_table(model_registry: Any) -> list[Any]:
     from zephyrex.lib.Environment import env
 
     root = env("ROOT_ID")
-    classes: list[Any] = [CampaignManager, CampaignStartManager, *_SCENARIO_RECORDS, *(one for one, _fields in _scenario_links()), EntityInventoryManager, ItemInstanceManager, KnownFactManager, PersonMoveManager]
+    classes: list[Any] = [CampaignManager, CampaignStartManager, *_SCENARIO_RECORDS, *(one for one, _fields in _scenario_links()), EntityInventoryManager, ItemInstanceManager, KnownFactManager, PersonMoveManager, CampaignOverlayManager]
     if _serves(model_registry, "metadata"):
         from zephyrex.extensions.metadata.BLL_Metadata import MetadataManager  # type: ignore[import-not-found]
 

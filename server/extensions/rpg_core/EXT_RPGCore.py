@@ -152,6 +152,18 @@ class RPGCoreExtension(AbstractStaticExtension):
         return setting_canon(model_registry, requester_id, setting_id, since, kinds, after, limit).model_dump(mode="json")
 
     @classmethod
+    @ability("campaign_overlays")
+    def campaign_overlays(cls, model_registry: Any, requester_id: str, campaign_id: str, ids: Optional[list[str]] = None) -> dict[str, Any]:
+        """The campaign's overlays on its setting's canon (operator, 2026-11-30), all or those on
+        ``ids``: {overlays: [{target_entity_type, target_entity_id, entry (Plate, none: canon's),
+        summary, links: [{name, target_entity_type, target_entity_id}]}]}. Read them for the
+        campaign in play: a canon record's entry and the names it resolves there (a setting-wide
+        chart's pins to that campaign's places)."""
+        from zephyrex.extensions.rpg_core.BLL_RPGCore import campaign_overlays  # type: ignore[import-not-found]
+
+        return campaign_overlays(model_registry, requester_id, campaign_id, ids).model_dump(mode="json")
+
+    @classmethod
     @ability("plot_state")
     def plot_state(cls, model_registry: Any, requester_id: str, campaign_id: str) -> list[dict[str, Any]]:
         """Each of a campaign's hooks with its state (W57): resolved, available, needs_check or blocked."""

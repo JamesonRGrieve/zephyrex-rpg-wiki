@@ -32,6 +32,7 @@ import { type Capabilities, useCapabilities } from '../features/capabilities';
 import { useNamed, useRowsById, useRowsWhere } from '../features/data/byId';
 import { type Property, useProperties, usePropertyActions } from '../features/data/properties';
 import {
+  campaignOverlays,
   carried,
   dispositions,
   entityStatuses,
@@ -77,6 +78,7 @@ interface Shown {
   kind: string | null;
   entry: string | null;
   description: string | null;
+  campaign_id?: string | null;
   is_template?: boolean | null;
   aliases?: string | null;
   keywords?: string | null;
@@ -465,6 +467,11 @@ function Record({
   // A character who knows of it (a known fact, rpg_core 020) may read a record kept to the GM.
   const known = knownFacts.useList(viewer === 'gm' ? {} : { person_id: viewer.personId, target_entity_id: id }, viewer !== 'gm' && secrecy.data?.get(id)?.gm_only === true);
   const unlocked = (known.data ?? []).length > 0;
+  // A setting's canon record read in a campaign: that campaign's overlay entry, when it has one
+  // (operator, 2026-11-30: "Build the overlay"; Faerûn as the Split Antler reads it).
+  const inCampaign = settingOf(world) === null && record !== undefined && record.campaign_id === null;
+  const overlay = campaignOverlays.useList({ campaign_id: world, target_entity_id: id }, inCampaign);
+  const own = inCampaign ? (overlay.data?.[0]?.entry ?? null) : null;
   // A person the reader can't name (features/shownAs): titled by their description, every word of
   // their names kept out of what the page shows (lib/shownAs).
   const shownAs = useShownAs();
@@ -478,7 +485,8 @@ function Record({
       </>
     );
   }
-  const shown = gm || record === undefined ? record?.entry : publicEntry(record.entry);
+  const read = record === undefined ? undefined : { ...record, entry: own ?? record.entry };
+  const shown = gm || read === undefined ? read?.entry : publicEntry(read.entry);
   const entry = naming === null || shown === undefined ? shown : entryWithoutName(shown, naming);
   const description = record === undefined ? undefined : naming === null ? record.description : withoutName(record.description ?? '', naming);
   return (

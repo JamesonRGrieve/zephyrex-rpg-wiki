@@ -237,6 +237,48 @@ def test_a_dry_run_reports_the_links_the_real_run_does(server: TestClient, tmp_p
     assert dry.unresolved == real.unresolved and dry.unread == real.unread, (dry.unresolved, dry.unread, real.unread)
 
 
+def test_a_setting_wide_notes_links_to_a_campaigns_places_are_that_campaigns_overlay(server: TestClient, tmp_path: Path) -> None:
+    """Operator, 2026-11-30: "Build the overlay". Faerûn is setting-wide; Iriaebor and Elturel are
+    the Split Antler's only. Canon keeps its entry; the campaign's overlay holds the entry as it reads
+    there and the names it resolves (pins' targets too); a name no campaign has stays unresolved."""
+    notes = {
+        "Locations/Faerun.md": '---\nentity_type: location\nkind: region\nname: Faerun\nsetting_wide: true\nmaps:\n  - kind: exterior\n    pins:\n      - { x: 0.5, y: 0.7, kind: transit, target: "[[Elturel]]" }\n      - { x: 0.1, y: 0.9, kind: transit, target: "[[Nowhere Keep]]" }\n---\nRoads run from [[Waterdeep]] to [[Iriaebor]].\n',
+        "Locations/Waterdeep.md": "---\nentity_type: location\nkind: city\nsetting_wide: true\n---\nA city.\n",
+        "Campaign/Iriaebor.md": "---\nentity_type: location\nkind: city\ncampaign: Antler Run\n---\nA town.\n",
+        "Campaign/Elturel.md": "---\nentity_type: location\nkind: city\ncampaign: Antler Run\n---\nA city.\n",
+    }
+    for path, text in notes.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    user = create_user(server)
+    api = Api(server, {"Authorization": f"Bearer {user.jwt}"})
+    api.fantasy = setting_of(api, "fixture-fantasy")  # type: ignore[attr-defined]
+    api.grimdark = setting_of(api, "fixture-grimdark")  # type: ignore[attr-defined]
+    dry = Importer(api, setting_slug=api.fantasy, dry_run=True).run(read_vault(tmp_path))
+    first = Importer(api, setting_slug=api.fantasy).run(read_vault(tmp_path))
+    assert first.refused == [], first.refused
+    assert first.unresolved == {"Locations/Faerun.md": ["Nowhere Keep"]}, first.unresolved
+    assert dry.unresolved == first.unresolved, dry.unresolved
+    assert "overlay Antler Run on location Faerun" in first.created and "overlay Antler Run on location Faerun" in dry.created
+    [campaign] = [row for row in api.list("campaign") if row["name"] == "Antler Run" and api.mine(row)]
+    places = {row["name"]: row for row in api.list("location") if api.mine(row)}
+    faerun, town, city, port = places["Faerun"], places["Iriaebor"], places["Elturel"], places["Waterdeep"]
+    # Canon's entry names only canon: Iriaebor is plain text there.
+    canon_mentions = [child.get("target_entity_id") for block in json.loads(faerun["entry"]) for child in block["children"] if child.get("type") == "mention"]
+    assert canon_mentions == [port["id"]]
+    [overlay] = api.list("campaign_overlay", campaign_id=campaign["id"], target_entity_id=faerun["id"])
+    assert json.loads(overlay["links"]) == [
+        {"name": "Iriaebor", "target_entity_type": "location", "target_entity_id": town["id"]},
+        {"name": "Elturel", "target_entity_type": "location", "target_entity_id": city["id"]},
+    ]
+    mentions = [child.get("target_entity_id") for block in json.loads(overlay["entry"]) for child in block["children"] if child.get("type") == "mention"]
+    assert mentions == [port["id"], town["id"]]
+    # Again: nothing changes, no second overlay.
+    second = Importer(api, setting_slug=api.fantasy).run(read_vault(tmp_path))
+    assert second.unresolved == first.unresolved and "location Faerun" in second.unchanged, (second.unresolved, second.updated)
+    assert len(api.list("campaign_overlay", campaign_id=campaign["id"], target_entity_id=faerun["id"])) == 1
+
+
 def test_a_plural_create_over_the_batch_limit_goes_in_chunks(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
     """The framework takes at most 100 records a plural create; a vault's 430 people go in chunks."""
     from vault_import import api as api_module

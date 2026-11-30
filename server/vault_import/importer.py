@@ -40,7 +40,7 @@ from zephyrex.extensions.wiki_shared.Routine import invariants  # type: ignore[i
 from zephyrex.extensions.wiki_shared.Pictures import picture_url  # type: ignore[import-not-found]
 from zephyrex.extensions.wiki_shared.Provenance import HOMEBREW, provenance  # type: ignore[import-not-found]
 from vault_import.markdown import to_plate
-from vault_import.notes import ENTITY_TYPES, PICTURE_TYPES, Note, link_name
+from vault_import.notes import ENTITY_TYPES, LINK, PICTURE_TYPES, Note, link_name
 
 VAULT_PATH = "vault_path"
 # Frontmatter kept as a record's properties: key in the vault → (property key, value type).
@@ -981,6 +981,88 @@ class Importer:
             changed |= self._loot(placed, resolve)
         return changed
 
+    def _overlays(self, placed: Placed, canon: Callable[[str], Optional[tuple[str, str]]]) -> bool:
+        """A setting-wide note's links to what only a campaign has (operator, 2026-11-30: "Build the
+        overlay"; the Faerûn chart's Split Antler places): for each campaign of this run that
+        resolves any of them, its overlay on the canon record, holding the names it resolves (body
+        links and `maps:` pins' targets) and, when a body link is among them, the entry as it reads
+        there. Canon stays as it is; a name no campaign has stays unresolved, and a pin's target is
+        reported like a body link. An overlay no longer needed goes. Whether anything changed."""
+        note, record_id = placed.note, str(placed.record["id"])
+        body = [match.group(1).strip() for match in LINK.finditer(note.body)]
+        pins = [
+            name
+            for chart in _list(note.meta.get("maps"))
+            if isinstance(chart, dict)
+            for pin in _list(chart.get("pins"))
+            if isinstance(pin, dict)
+            for name in [link_name(pin.get("target"))]
+            if name
+        ]
+        missing = list(dict.fromkeys(name for name in [*body, *pins] if canon(name) is None))
+        found: set[str] = set()
+        changed = False
+        setting = placed.scope["setting_id"]
+        for campaign in sorted(self._touched):
+            campaign_id = self.campaigns.get(campaign)
+            if not campaign_id:
+                continue
+            own = self._resolver({"campaign_id": campaign_id, "setting_id": setting})
+
+            def resolve(name: str, own: Callable[[str], Optional[tuple[str, str]]] = own) -> Optional[tuple[str, str]]:
+                # Canon first: a campaign's record of the same name never shadows the setting's.
+                return canon(name) or own(name)
+
+            links = [{"name": name, "target_entity_type": target[0], "target_entity_id": target[1]} for name in missing for target in [own(name)] if target is not None]
+            found.update(one["name"] for one in links)
+            entry = to_plate(note.body, resolve, []) if any(one["name"] in body for one in links) else None
+            changed |= self._overlay(placed, campaign, campaign_id, record_id, entry, links)
+        if found and note.path in self.report.unresolved:
+            left = [name for name in self.report.unresolved[note.path] if name not in found]
+            if left:
+                self.report.unresolved[note.path] = left
+            else:
+                del self.report.unresolved[note.path]
+        unplaced = [name for name in pins if name in missing and name not in found]
+        if unplaced:
+            self.report.unresolved.setdefault(note.path, []).extend(name for name in dict.fromkeys(unplaced) if name not in self.report.unresolved.get(note.path, []))
+        return changed
+
+    def _overlay(self, placed: Placed, campaign: str, campaign_id: str, record_id: str, entry: Optional[list[Any]], links: list[dict[str, str]]) -> bool:
+        """The campaign's overlay on the record made, changed or removed to hold ``entry`` and
+        ``links`` (none of either: no overlay). Whether anything changed."""
+        label = f"overlay {campaign} on {placed.kind} {placed.note.name}"
+        if self.dry_run or campaign_id.startswith("(new") or record_id.startswith("(new"):
+            if links:
+                self.report.created.append(label)
+            return bool(links)
+        held = [one for one in self.api.list("campaign_overlay", campaign_id=campaign_id, target_entity_id=record_id) if not one.get("deleted_at")]
+        if not links:
+            for one in held:
+                self.api.delete("campaign_overlay", str(one["id"]))
+                self.report.updated.append(f"{label} (removed)")
+            return bool(held)
+        if not held:
+            self.api.create("campaign_overlay", campaign_id=campaign_id, target_entity_type=placed.kind, target_entity_id=record_id, entry=entry, links=links)
+            self.report.created.append(label)
+            return True
+        row = held[0]
+        stored_entry = json.loads(row["entry"]) if row.get("entry") else None
+        stored_links = json.loads(row["links"]) if row.get("links") else []
+        if stored_entry == entry and stored_links == links:
+            return False
+        if entry is None and stored_entry is not None:
+            # An entry the campaign no longer overrides: made again without it (an update can't clear one).
+            self.api.delete("campaign_overlay", str(row["id"]))
+            self.api.create("campaign_overlay", campaign_id=campaign_id, target_entity_type=placed.kind, target_entity_id=record_id, links=links)
+        else:
+            fields: dict[str, Any] = {"links": links}
+            if entry is not None:
+                fields["entry"] = entry
+            self._change("campaign_overlay", row, fields, placed.note.path, label)
+        self.report.updated.append(label)
+        return True
+
     def _check_links(self, placed: Placed, resolve: Callable[[str], Optional[tuple[str, str]]]) -> None:
         """The link pass's names resolved and nothing else, so a dry run reports what the real run
         would: each name the kind its key wants, else unresolved; a malformed entry unread."""
@@ -1255,6 +1337,8 @@ class Importer:
                 if fields and not self.dry_run and not str(one.record["id"]).startswith("(new"):
                     self._change(one.kind, one.record, fields, one.note.path, "")
                 linked = self._links(one, resolve)
+                if one.scope["campaign_id"] is None:
+                    linked |= self._overlays(one, resolve)
                 picture = one.note.picture
                 if picture is not None:
                     content_type = PICTURE_TYPES[picture.suffix.lower()]

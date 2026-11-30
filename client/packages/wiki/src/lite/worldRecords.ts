@@ -538,6 +538,8 @@ export const campaigns: ResourceSpec<CampaignRow, z.infer<typeof campaignCreate>
       prisma.person.updateMany({ where: { campaignId: id }, data: { campaignId: null } }),
       prisma.faction.updateMany({ where: { campaignId: id }, data: { campaignId: null } }),
       prisma.item.updateMany({ where: { campaignId: id }, data: { campaignId: null } }),
+      // Its overlays on its setting's canon are its own, and go with it.
+      prisma.campaignOverlay.deleteMany({ where: { campaignId: id } }),
       prisma.campaign.delete({ where: { id } }),
     ]);
   },
@@ -2471,4 +2473,94 @@ export const knownFacts: ResourceSpec<KnownFactRow, z.infer<typeof knownFactCrea
     await prisma.knownFact.delete({ where: { id } });
   },
   fields: (row) => fieldsOf(KNOWN_FACT_COLUMNS, row),
+};
+
+// ---- A campaign's overlay on a setting record (rpg_core 026's twin) ----------------------------
+// Operator, 2026-11-30: "Build the overlay". One campaign's entry and links for one of its setting's
+// canon records, canon left as every campaign shares it.
+
+const OVERLAY_COLUMNS: Columns = {
+  campaign_id: plain('campaignId'),
+  target_entity_type: plain('targetEntityType'),
+  target_entity_id: plain('targetEntityId'),
+  entry: plain('entry'),
+  description: plain('description'),
+  links: plain('links'),
+};
+const overlayLink = z.object({
+  name: z.string().trim().min(1).max(LIMITS.name_characters),
+  target_entity_type: z.enum(ENTITY_TYPES as [string, ...string[]]),
+  target_entity_id: z.string().trim().min(1),
+});
+/** An overlay's links as stored, as the server's overlay_links_text: compact JSON text of [{name, target_entity_type, target_entity_id}]. */
+export const overlayLinks = z
+  .preprocess((value) => (typeof value === 'string' ? JSON.parse(value) : value), z.array(overlayLink).max(LIMITS.overlay_links))
+  .nullable()
+  .transform((value) => (value === null ? null : JSON.stringify(value)));
+const overlayCreate = z.object({
+  campaign_id: z.string().min(1),
+  target_entity_type: z.enum(ENTITY_TYPES as [string, ...string[]]),
+  target_entity_id: z.string().min(1),
+  entry: entry.optional(),
+  links: overlayLinks.default(null),
+});
+const overlayUpdate = z.object({ entry, links: overlayLinks }).partial();
+type OverlayRow = Prisma.CampaignOverlayGetPayload<object>;
+
+/** Whether ``id`` is a live canon record of the setting, of the type named. */
+async function isCanonOf(type: string, id: string, settingId: string): Promise<boolean> {
+  const where = { id, campaignId: null, settingId, deletedAt: null };
+  const counts: Record<string, () => Promise<number>> = {
+    location: () => prisma.location.count({ where }),
+    person: () => prisma.person.count({ where }),
+    faction: () => prisma.faction.count({ where }),
+    item: () => prisma.item.count({ where }),
+    journal: () => prisma.journal.count({ where }),
+    hook: () => prisma.hook.count({ where }),
+  };
+  return ((await counts[type]?.()) ?? 0) > 0;
+}
+
+export const campaignOverlays: ResourceSpec<OverlayRow, z.infer<typeof overlayCreate>, z.infer<typeof overlayUpdate>> = {
+  resource: 'campaign_overlay',
+  plural: 'campaign_overlays',
+  modelName: 'CampaignOverlayModel',
+  createSchema: overlayCreate,
+  updateSchema: overlayUpdate,
+  list: (ownerId, query) =>
+    prisma.campaignOverlay.findMany({
+      where: {
+        createdById: ownerId,
+        ...filters(query, [
+          ['campaign_id', 'campaignId'],
+          ['target_entity_type', 'targetEntityType'],
+          ['target_entity_id', 'targetEntityId'],
+        ]),
+      },
+      orderBy: { createdAt: 'asc' },
+    }),
+  find: (id, ownerId) => prisma.campaignOverlay.findFirst({ where: { id, createdById: ownerId } }),
+  async insert(ownerId, input, stamp) {
+    // The campaign's GM (lite's one owner), on a canon record of the campaign's own setting, once.
+    const campaign = await prisma.campaign.findFirst({ where: { id: input.campaign_id, createdById: ownerId }, select: { settingId: true } });
+    if (campaign === null) throw validationError('That campaign is not one of yours', 'campaign_id');
+    if (campaign.settingId === null || !(await isCanonOf(input.target_entity_type, input.target_entity_id, campaign.settingId)))
+      throw validationError("An overlay is on a canon record of the campaign's own setting", 'target_entity_id');
+    if ((await prisma.campaignOverlay.count({ where: { campaignId: input.campaign_id, targetEntityId: input.target_entity_id } })) > 0)
+      throw new ApiError(STATUS.CONFLICT, 'This campaign already has an overlay on that record');
+    return prisma.campaignOverlay.create({
+      data: { createdById: ownerId, ...written(OVERLAY_COLUMNS, input, stamp) } as Prisma.CampaignOverlayUncheckedCreateInput,
+    });
+  },
+  async updateIfCurrent(id, version, input, stamp, userId) {
+    const { count } = await prisma.campaignOverlay.updateMany({
+      where: { id, updatedAt: version },
+      data: written(OVERLAY_COLUMNS, input, stamp, userId) as Prisma.CampaignOverlayUncheckedUpdateManyInput,
+    });
+    return count === 0 ? null : prisma.campaignOverlay.findUnique({ where: { id } });
+  },
+  async remove(id) {
+    await prisma.campaignOverlay.delete({ where: { id } });
+  },
+  fields: (row) => fieldsOf(OVERLAY_COLUMNS, row),
 };
