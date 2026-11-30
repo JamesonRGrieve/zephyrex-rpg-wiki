@@ -938,6 +938,9 @@ class Importer:
             elif meta.get(key) not in (None, ""):
                 self.report.unread.setdefault(placed.note.path, []).append(f"{key} (not JSON or base64 JSON)")
         if self.dry_run or record_id.startswith("(new"):
+            # Nothing written, but the links named all the same (Zephyrex RPG, 2026-11-30: a dry run
+            # of dev's 40k vault said 0 notes with unresolved links, the real run 124).
+            self._check_links(placed, resolve)
             return changed
         born = record_id in self._born
         tagged = set() if born else {one["taxon_id"] for one in self.api.list("entity_taxon", target_entity_type=kind, target_entity_id=record_id)}
@@ -977,6 +980,57 @@ class Importer:
         if kind == "location":
             changed |= self._loot(placed, resolve)
         return changed
+
+    def _check_links(self, placed: Placed, resolve: Callable[[str], Optional[tuple[str, str]]]) -> None:
+        """The link pass's names resolved and nothing else, so a dry run reports what the real run
+        would: each name the kind its key wants, else unresolved; a malformed entry unread."""
+        meta, kind, people = placed.note.meta, placed.kind, ("person", "faction")
+
+        def bad(given: Any, kinds: tuple[str, ...] = ENTITY_TYPES) -> bool:
+            """A named link that isn't one of ``kinds``, reported unresolved; no name is fine."""
+            name = link_name(given)
+            target = resolve(name) if name else None
+            if name and (target is None or target[0] not in kinds):
+                self.report.unresolved.setdefault(placed.note.path, []).append(name)
+                return True
+            return False
+
+        if kind == "person":
+            for one in _list(meta.get("faction")):
+                bad(one, ("faction",))
+            for one in _list(meta.get("relations")):
+                if isinstance(one, dict):
+                    bad(one.get("target"), people)
+            for entry, _own in self._entries(placed, "carries"):
+                bad(entry, ("item",))
+        elif kind == "hook":
+            for one in [*_list(meta.get("depends_on")), meta.get("parent_hook")]:
+                bad(one, ("hook",))
+        elif kind == "item":
+            # As _holder: a bad holder or place ends it before the owner is read.
+            if not bad(meta.get("holder")) and not (not link_name(meta.get("holder")) and bad(meta.get("location"), ("location",))):
+                bad(meta.get("owner"), people)
+        if kind == "location" and meta.get("loot"):
+            bad(meta.get("owner"), people)
+            for entry, own in self._entries(placed, "loot"):
+                if not bad(entry, ("item",)):
+                    bad(own, people)
+
+    def _entries(self, placed: Placed, key: str) -> list[tuple[Any, Any]]:
+        """A `loot:` or `carries:` list's (item link, owner link) pairs; an entry with no item or a
+        quantity under 1 is reported unread, as the real pass does."""
+        found: list[tuple[Any, Any]] = []
+        for entry in _list(placed.note.meta.get(key)):
+            given = entry.get("item") if isinstance(entry, dict) else entry
+            try:
+                quantity = int(entry.get("quantity") or 1) if isinstance(entry, dict) else 1
+            except (TypeError, ValueError):
+                quantity = 0
+            if not link_name(given) or quantity < 1:
+                self.report.unread.setdefault(placed.note.path, []).append(f"{key}: {entry!r} (an item link, or {{item, quantity}} from 1)")
+                continue
+            found.append((given, entry.get("owner") if isinstance(entry, dict) else None))
+        return found
 
     def _person_links(self, placed: Placed, resolve: Callable[[str], Optional[tuple[str, str]]]) -> bool:
         meta, record_id, changed = placed.note.meta, str(placed.record["id"]), False

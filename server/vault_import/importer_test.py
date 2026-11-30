@@ -143,6 +143,8 @@ def test_a_dry_run_writes_nothing(server: TestClient) -> None:
     api.grimdark = setting_of(api, "fixture-grimdark")  # type: ignore[attr-defined]
     report = Importer(api, setting_slug=api.fantasy, dry_run=True).run(read_vault(FIXTURE))
     assert len(report.created) == 13
+    # The link pass's names reported as the real run reports them (a relation to no one).
+    assert report.unresolved == {"Characters/Holst.md": ["Nobody Here"]}
     assert [row for row in api.list("campaign") if row["name"] == "The Split Antler" and api.mine(row)] == []
 
 
@@ -204,6 +206,35 @@ def test_dh_campaign_types_read_as_the_contracts(server: TestClient, tmp_path: P
     assert kinds["hook"] == {"Find the Cell": "side_quest"}
     assert kinds["journal"]["GM Notes"] == "note"
     assert kinds["location"] == {"The Pale Wake": "vessel"}
+
+
+def test_a_dry_run_reports_the_links_the_real_run_does(server: TestClient, tmp_path: Path) -> None:
+    """Zephyrex RPG, 2026-11-30: dev's 40k dry run said no unresolved links, the real run 124, all
+    `faction:` names with no faction. The dry run now names the link pass's links too."""
+    notes = {
+        "Characters/Vex.md": '---\nentity_type: person\ncampaign: Ash Run\nfaction: "[[No Such Order]]"\ncarries: ["[[Lost Blade]]"]\n---\nA scout.\n',
+        "Hooks/Go.md": '---\nentity_type: hook\ncampaign: Ash Run\ndepends_on: ["[[Never Was]]"]\n---\nGo.\n',
+        "Items/Lamp.md": '---\nentity_type: item\ncampaign: Ash Run\nlocation: "[[Nowhere Hall]]"\n---\nA lamp.\n',
+        "Locations/Yard.md": '---\nentity_type: location\ncampaign: Ash Run\nowner: "[[Vex]]"\nloot:\n  - { item: "[[Lamp]]", owner: "[[Old Guild]]" }\n  - { item: "[[Lamp]]", quantity: 0 }\n---\nA yard.\n',
+    }
+    for path, text in notes.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    reports = []
+    for dry_run in (True, False):
+        user = create_user(server)
+        api = Api(server, {"Authorization": f"Bearer {user.jwt}"})
+        api.fantasy = setting_of(api, "fixture-fantasy")  # type: ignore[attr-defined]
+        api.grimdark = setting_of(api, "fixture-grimdark")  # type: ignore[attr-defined]
+        reports.append(Importer(api, setting_slug=api.fantasy, dry_run=dry_run).run(read_vault(tmp_path)))
+    dry, real = reports
+    assert real.unresolved == {
+        "Characters/Vex.md": ["No Such Order", "Lost Blade"],
+        "Hooks/Go.md": ["Never Was"],
+        "Items/Lamp.md": ["Nowhere Hall"],
+        "Locations/Yard.md": ["Old Guild"],
+    }, real.unresolved
+    assert dry.unresolved == real.unresolved and dry.unread == real.unread, (dry.unresolved, dry.unread, real.unread)
 
 
 def test_a_plural_create_over_the_batch_limit_goes_in_chunks(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
