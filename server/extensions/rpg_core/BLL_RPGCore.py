@@ -3133,7 +3133,7 @@ def _game_system_of(model_registry: Any, requester_id: str, game_system_id: Opti
     return FramingSystem(id=str(row.id), slug=str(getattr(row, "slug", "") or ""), name=str(getattr(row, "name", "") or ""))
 
 
-FILL_FIELDS = ("summary", "entry", "personality", "motive", "voice", "tts_voice", "picture")
+FILL_FIELDS = ("summary", "entry", "personality", "motive", "voice", "tts_voice", "picture", "unnamed_as", "gender")
 ELEVATED_PROPERTY = "Elevated to"
 
 
@@ -3141,8 +3141,9 @@ def update_person(model_registry: Any, requester_id: str, person_id: str, fields
     """A person filled in by an agent (Parity, 2026-11-22: the GM authors NPCs mid-play): summary
     and a Markdown entry become the entry (the summary its first paragraph); personality and voice
     their voice's personality and speech; motive one of their motivations; picture an https link
-    (picture_url) or an uploaded asset's id (attached). Only what's given changes; it takes EDIT on
-    the person, as any update."""
+    (picture_url) or an uploaded asset's id (attached); unnamed_as how they read to a party that
+    doesn't know their name, gender their gender (Zephyrex RPG, 2026-12-01: a barkeep authored in
+    play read as "a stranger"). Only what's given changes; it takes EDIT on the person, as any update."""
     from zephyrex.extensions.wiki_shared.Markdown import markdown_entry  # type: ignore[import-not-found]
 
     unknown = sorted(set(fields) - set(FILL_FIELDS))
@@ -3174,6 +3175,15 @@ def update_person(model_registry: Any, requester_id: str, person_id: str, fields
         motive = str(fields["motive"]).strip()
         if motive not in motives:
             changes["motivations"] = [*motives, motive]
+    if fields.get("unnamed_as"):
+        try:
+            changes["unnamed_as"] = unnamed_as_text(fields["unnamed_as"])
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+    if fields.get("gender"):
+        if not isinstance(fields["gender"], str):
+            raise HTTPException(status_code=422, detail="A gender is text")
+        changes["gender"] = fields["gender"].strip() or None
     picture = str(fields.get("picture") or "").strip()
     if picture.startswith("data:"):
         raise HTTPException(status_code=422, detail="Upload the picture first (POST /v1/asset/upload) and give its asset id")

@@ -1457,6 +1457,13 @@ class TestAuthoredNpcs:
             update(registry, str(person.id), barkeep["id"], {"mood": "dour"})
         with pytest.raises(Exception, match="Upload the picture first"):
             update(registry, str(person.id), barkeep["id"], {"picture": "data:image/png;base64,AAAA"})
+        # How they read unnamed, and their gender (Zephyrex RPG, 2026-12-01: "A stranger").
+        named = update(registry, str(person.id), barkeep["id"], {"unnamed_as": "  a weary barkeep ", "gender": "man"})
+        assert named["updated"] == ["gender", "unnamed_as"], named
+        row = server.get(f"/v1/person/{barkeep['id']}", headers=_headers(person)).json()["person"]
+        assert (row["unnamed_as"], row["gender"]) == ("a weary barkeep", "man")
+        with pytest.raises(Exception, match="at most 120 characters"):
+            update(registry, str(person.id), barkeep["id"], {"unnamed_as": "x" * 121})
 
     def test_elevated_to_the_scenario_with_its_place_ties_tags_and_properties(self, server: TestClient, person: Any) -> None:
         scenario = _create(server, person, "campaign", name="Anchor Scenario", is_scenario=True)

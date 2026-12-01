@@ -2,7 +2,7 @@
 /**
  * NPCs the GM authors mid-play (operator, 2026-11-22), as the server's rpg_core answers them:
  * - POST /v1/campaign/{id}/fill_person {"person": {person_id, summary?, entry?, personality?,
- *   motive?, voice?, picture?}} → {"person": {id, name, updated}}: an agent fills a person in (the
+ *   motive?, voice?, picture?, unnamed_as?, gender?}} → {"person": {id, name, updated}}: an agent fills a person in (the
  *   summary the entry's first paragraph, a Markdown entry, voice personality and speech, a motive,
  *   an https picture link; lite keeps no uploads, so an asset id is refused).
  * - POST /v1/campaign/{id}/elevate {"elevate": {person_id}} → {"elevated": {person_id,
@@ -17,7 +17,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { plainText } from '../lib/entry';
 import { markdownEntry } from '../lib/markdownEntry';
-import { ttsVoice, voice } from '../lib/names';
+import { ttsVoice, unnamedAs, voice } from '../lib/names';
 import { storedMotivations } from '../lib/routine';
 import { prisma } from './db';
 import { MADE_IN_PLAY_PROPERTY } from './ensurePerson';
@@ -36,6 +36,8 @@ const FILL = z
     voice: z.string().nullish(),
     tts_voice: z.string().nullish(),
     picture: z.string().nullish(),
+    unnamed_as: z.string().nullish(),
+    gender: z.string().nullish(),
   })
   .strict();
 
@@ -75,12 +77,21 @@ export async function campaignFillPersonPost(request: NextRequest, context: Cont
       const held = storedMotivations(typeof person.motivations === 'string' ? person.motivations : null);
       if (!held.includes(input.motive.trim())) data.motivations = JSON.stringify([...held, input.motive.trim()]);
     }
+    // How they read unnamed, and their gender (Zephyrex RPG, 2026-12-01: a barkeep read as "a stranger").
+    if (input.unnamed_as) {
+      try {
+        data.unnamedAs = unnamedAs(input.unnamed_as);
+      } catch (error) {
+        throw validationError(error instanceof Error ? error.message : String(error), 'unnamed_as');
+      }
+    }
+    if (input.gender) data.gender = input.gender.trim() || null;
     const picture = input.picture?.trim() ?? '';
     if (picture.startsWith('data:')) throw validationError('Upload the picture first and give its link', 'picture');
     if (picture && !picture.startsWith('https://')) throw validationError('This back end keeps no uploaded pictures: give an https link', 'picture');
     if (picture) data.pictureUrl = picture;
     if (Object.keys(data).length > 0) await prisma.person.update({ where: { id: person.id }, data: { ...data, updatedAt: new Date() } });
-    const updated = (['summary', 'entry', 'personality', 'motive', 'voice', 'tts_voice', 'picture'] as const).filter((key) => input[key] || (key === 'tts_voice' && input[key] === ''));
+    const updated = (['summary', 'entry', 'personality', 'motive', 'voice', 'tts_voice', 'picture', 'unnamed_as', 'gender'] as const).filter((key) => input[key] || (key === 'tts_voice' && input[key] === ''));
     return NextResponse.json({ person: { id: person.id, name: person.name, updated: [...updated].sort() } });
   } catch (error) {
     return apiErrorResponse(error);
