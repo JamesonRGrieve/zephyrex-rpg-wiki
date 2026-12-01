@@ -237,6 +237,30 @@ def test_a_dry_run_reports_the_links_the_real_run_does(server: TestClient, tmp_p
     assert dry.unresolved == real.unresolved and dry.unread == real.unread, (dry.unresolved, dry.unread, real.unread)
 
 
+def test_a_one_shot_creatures_stat_block_is_a_private_list_of_srd_names(server: TestClient, tmp_path: Path) -> None:
+    """Vault Author, 2026-11-30: `stat_block:` names a one-shot creature's SRD 5.2.1 stat block(s)
+    for the VTT's sheet; one name or a list, kept as a JSON list."""
+    notes = {
+        "Characters/Armor.md": "---\nentity_type: person\ncampaign: Ash Run\nstat_block: Animated Armor\n---\nIt clanks.\n",
+        "Characters/Pack.md": "---\nentity_type: person\ncampaign: Ash Run\nstat_block: [Goblin Warrior, Wolf]\n---\nThey howl.\n",
+        "Characters/Odd.md": "---\nentity_type: person\ncampaign: Ash Run\nstat_block: {hp: 3}\n---\nOdd.\n",
+    }
+    for path, text in notes.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    user = create_user(server)
+    api = Api(server, {"Authorization": f"Bearer {user.jwt}"})
+    api.fantasy = setting_of(api, "fixture-fantasy")  # type: ignore[attr-defined]
+    api.grimdark = setting_of(api, "fixture-grimdark")  # type: ignore[attr-defined]
+    report = Importer(api, setting_slug=api.fantasy).run(read_vault(tmp_path))
+    assert report.unread == {"Characters/Odd.md": ["stat_block (not a name or list of names)"]}, report.unread
+    people = {one["name"]: one for one in api.list("person")}
+    for name, expected in (("Armor", ["Animated Armor"]), ("Pack", ["Goblin Warrior", "Wolf"])):
+        props = {row["key"]: row for row in api.properties("person", people[name]["id"])}
+        assert json.loads(props["Stat block"]["value"]) == expected and props["Stat block"]["is_private"] is True
+    assert "Stat block" not in {row["key"] for row in api.properties("person", people["Odd"]["id"])}
+
+
 def test_a_setting_wide_notes_links_to_a_campaigns_places_are_that_campaigns_overlay(server: TestClient, tmp_path: Path) -> None:
     """Operator, 2026-11-30: "Build the overlay". Faerûn is setting-wide; Iriaebor and Elturel are
     the Split Antler's only. Canon keeps its entry; the campaign's overlay holds the entry as it reads

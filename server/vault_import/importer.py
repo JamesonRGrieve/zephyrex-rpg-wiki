@@ -78,7 +78,7 @@ KIND_SYNONYMS = {
 READ = {
     "entity_type", "kind", "name", "campaign", "setting_wide", "is_private", "tags", "aliases", "status", "era",
     "race", "faction", "location", "relations", "parent_location", "parent", "parent_hook", "depends_on",
-    "initial_build", "canonical_sheet",
+    "initial_build", "canonical_sheet", "stat_block",
     "holder", "quantity", "session_number", "session_date", "maps", "keywords", "voice", "provenance", "source", "image", "picture", "system", "editions", "starting_level", "starting_level_max", "map", "map_grid", "description",
     "unnamed_as", "known", "invariants", "carries", "start_location", "loot", "owner",
     *PROPERTIES,
@@ -207,6 +207,14 @@ class Placed:
 def _style(name: str) -> str:
     """A play style's name as it's matched: "Combat heavy", "combat_heavy" and "combat-heavy" alike."""
     return "-".join(name.strip().lower().replace("_", " ").replace("-", " ").split())
+
+
+def _stat_block(value: Any) -> Optional[str]:
+    """A one-shot creature's SRD stat block names (`stat_block: Wolf` or a list), as a JSON list."""
+    names = value if isinstance(value, list) else [value]
+    if not names or not all(isinstance(name, str) and name.strip() for name in names):
+        return None
+    return json.dumps([name.strip() for name in names], ensure_ascii=False)
 
 
 def _text(value: Any) -> Optional[str]:
@@ -937,6 +945,13 @@ class Importer:
                 changed |= self._property(kind, record_id, label, sheet, private=True)
             elif meta.get(key) not in (None, ""):
                 self.report.unread.setdefault(placed.note.path, []).append(f"{key} (not JSON or base64 JSON)")
+        # A one-shot creature's SRD stat block(s), for the VTT's sheet (Vault Author, 2026-11-30).
+        if meta.get("stat_block") not in (None, "", []):
+            names = _stat_block(meta["stat_block"])
+            if names is None:
+                self.report.unread.setdefault(placed.note.path, []).append("stat_block (not a name or list of names)")
+            else:
+                changed |= self._property(kind, record_id, "Stat block", names, private=True)
         if self.dry_run or record_id.startswith("(new"):
             # Nothing written, but the links named all the same (Zephyrex RPG, 2026-11-30: a dry run
             # of dev's 40k vault said 0 notes with unresolved links, the real run 124).
