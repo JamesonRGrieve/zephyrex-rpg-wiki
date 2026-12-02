@@ -26,6 +26,12 @@ class ApiError(Exception):
         super().__init__(f"{method} {path}: {status} {detail}")
         self.status = status
         self.detail = detail
+        self.method, self.path = method, path
+
+    def reason(self) -> str:
+        """The refusal as a report line: its detail, with the request when it was a read (a read's
+        detail alone says nothing of which read; Zephyrex RPG, 2026-12-02)."""
+        return f"{self.detail} ({self.method} {self.path})" if self.method == "GET" else str(self.detail)
 
 
 def _detail(response: Any) -> Any:
@@ -92,7 +98,13 @@ class Api:
         rows: list[dict[str, Any]] = []
         offset = 0
         while True:
-            body = self._call("GET", f"/v1/{resource}", (200,), params={**filters, "offset": offset, "limit": PAGE}).json()
+            # Past the last row the server answers 416 (Requested range contains no items), not an
+            # empty page: a list whose rows end on a page boundary ends there (Zephyrex RPG,
+            # 2026-12-02: 25 notes refused on dev, each read hitting exactly 100 rows).
+            response = self._call("GET", f"/v1/{resource}", (200, 416) if offset else (200,), params={**filters, "offset": offset, "limit": PAGE})
+            if response.status_code == 416:
+                return rows
+            body = response.json()
             page = next((value for value in body.values() if isinstance(value, list)), []) if isinstance(body, dict) else []
             rows.extend(page)
             if len(page) < PAGE:

@@ -1333,7 +1333,7 @@ class Importer:
             try:
                 found = self._place(note)
             except ApiError as error:
-                self.report.refused.append((note.path, str(error.detail)))
+                self.report.refused.append((note.path, error.reason()))
                 continue
             if found is not None:
                 placed.append(found)
@@ -1361,7 +1361,7 @@ class Importer:
                 if label not in newly and label in created:
                     (self.report.updated if (fields or linked) else self.report.unchanged).append(label)
             except ApiError as error:
-                self.report.refused.append((one.note.path, str(error.detail)))
+                self.report.refused.append((one.note.path, error.reason()))
         if not self.dry_run:
             self._flush_pending()
             self._flush_changes()
