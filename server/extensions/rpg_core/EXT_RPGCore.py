@@ -363,6 +363,18 @@ class RPGCoreExtension(AbstractStaticExtension):
         return give_item(model_registry, requester_id, person_id, item_id, quantity).model_dump(mode="json")
 
     @classmethod
+    @ability("find_items")
+    def find_items(cls, model_registry: Any, requester_id: str, campaign_id: str, text: str, limit: int = 8) -> dict[str, Any]:
+        """The kinds of item a line of play could mean ("grabs a tankard off the table"), from what
+        the campaign sees (its own, its scenario's, its setting's canon and items of no setting; of
+        no game system or the campaign's), never invented: {items: [{id, name, kind, stack_size}]},
+        whole name first, then singular or plural, then a shared word; at most ``limit`` (1 to 50).
+        An id is give_item's item_id."""
+        from zephyrex.extensions.rpg_core.Items import find_items  # type: ignore[import-not-found]
+
+        return find_items(model_registry, requester_id, campaign_id, text, limit).model_dump(mode="json")
+
+    @classmethod
     @ability("drop_item")
     def drop_item(
         cls, model_registry: Any, requester_id: str, person_id: str, item_instance_id: str, quantity: Optional[int] = None, location_id: Optional[str] = None

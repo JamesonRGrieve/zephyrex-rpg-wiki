@@ -2584,6 +2584,41 @@ class TestGiveItem:
             else:
                 raise AssertionError(bad)
 
+    def test_find_items_reads_what_a_line_names_from_what_the_campaign_sees(self, server: TestClient, person: Any) -> None:
+        """Zephyrex RPG, 2026-12-03: an item asked for in play that isn't modelled is found as a kind
+        the campaign can see (its own, its setting's canon, items of no setting), never invented;
+        whole name first, then singular or plural, then a shared word."""
+        from fastapi import HTTPException
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+
+        realm = _create(server, person, "setting", name="Grog Realms")
+        elsewhere = _create(server, person, "setting", name="Not Grog Realms")
+        campaign = _create(server, person, "campaign", name="Grog Inn", setting_id=realm["id"])
+        apart = _create(server, person, "campaign", name="Other Grog Inn", setting_id=realm["id"])
+        mug = _create(server, person, "item", name="Grogmug", kind="misc", campaign_id=campaign["id"])
+        _create(server, person, "item", name="Grogmug", kind="misc", campaign_id=apart["id"])
+        coin = _create(server, person, "item", name="Zorkmid", kind="currency", stack_size=100, setting_id=realm["id"])
+        _create(server, person, "item", name="Zorkmid", kind="currency", setting_id=elsewhere["id"])
+        purse = _create(server, person, "item", name="Zorkmid Purse", kind="container")
+        _create(server, person, "item", name="Eye of Grogvecna", kind="misc", setting_id=realm["id"])
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        find = lambda *args: loaded_ability(registry, "rpg_core", "find_items")(registry, str(person.id), campaign["id"], *args)  # noqa: E731
+
+        found = find("Rook grabs a grogmug off the table and scoops up the zorkmids")["items"]
+        assert [(one["id"], one["name"], one["kind"], one["stack_size"]) for one in found] == [
+            (mug["id"], "Grogmug", "misc", 1),
+            (coin["id"], "Zorkmid", "currency", 100),
+            (purse["id"], "Zorkmid Purse", "container", 1),
+        ]
+        assert [one["id"] for one in find("the grogmugs", 1)["items"]] == [mug["id"]]
+        assert find("qwzx vbnmq")["items"] == []
+        try:
+            find("a grogmug", "eight")
+        except HTTPException as error:
+            assert error.status_code == 422
+        else:
+            raise AssertionError("a limit that isn't a number")
+
 
 class TestCampaignOverlays:
     """Operator, 2026-11-30: "Build the overlay". A campaign's overlay on one of its setting's canon

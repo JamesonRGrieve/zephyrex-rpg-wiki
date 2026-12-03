@@ -435,3 +435,97 @@ def give_item(model_registry: Any, requester_id: str, person_id: str, item_id: s
     made = instances.create(item_id=item_id, owner_person_id=person_id, quantity=amount)
     holdings.create(item_instance_id=str(made.id), target_entity_type="person", target_entity_id=person_id, quantity=amount)
     return ItemGiven(item_instance_id=str(made.id), quantity=amount)
+
+
+class ItemFound(PlainModel):
+    id: str
+    name: str
+    kind: Optional[str]
+    stack_size: int
+
+
+class ItemsFound(PlainModel):
+    items: list[ItemFound]
+
+
+FIND_LIMIT = 50
+
+
+def find_items(model_registry: Any, requester_id: str, campaign_id: str, text: str, limit: int = 8) -> ItemsFound:
+    """The kinds of item (Item rows, never invented) a line of play could mean ("grabs a tankard
+    off the table"), for rpg-ai to give_item when its decision says the thing is there (Zephyrex
+    RPG, 2026-12-03). Read through the key index (names and aliases, as world_entities_matching),
+    from what the campaign sees: its own items and its scenario's, its setting's canon (the
+    compendium's) and items of no setting, each of no game system or the campaign's, canon another
+    era holds left out. Ranked whole name first, then singular or plural, then a shared word
+    (wiki_shared/ItemWords.py); then the longer name, the campaign's own before canon, and name.
+    At most ``limit`` (1 to 50)."""
+    from zephyrex.extensions.rpg_core.BLL_RPGCore import KEY_BATCH, CampaignManager, WorldKeyManager, _manager, era_excluded  # type: ignore[import-not-found]
+    from zephyrex.extensions.wiki_shared.ItemWords import PARTIAL_LETTERS, content_words, inflected_grams, key_tier  # type: ignore[import-not-found]
+    from zephyrex.extensions.wiki_shared.WorldKeys import text_grams  # type: ignore[import-not-found]
+    from zephyrex.lib.Environment import env
+    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
+
+    if not isinstance(limit, int) or isinstance(limit, bool):
+        raise HTTPException(status_code=422, detail="limit is a whole number from 1 to 50")
+    limit = max(1, min(limit, FIND_LIMIT))
+    campaign = _manager(model_registry, requester_id, CampaignManager).get(id=campaign_id)
+    owners = {one for one in (str(campaign.id), str(getattr(campaign, "scenario_id", None) or "")) if one}
+    setting_id = str(getattr(campaign, "setting_id", None) or "")
+    system_id = str(getattr(campaign, "game_system_id", None) or "")
+    grams, inflected, words = text_grams(text or ""), inflected_grams(text or ""), content_words(text or "")
+    if not grams:
+        return ItemsFound(items=[])
+    keys = WorldKeyManager(requester_id=env("SYSTEM_ID"), model_registry=model_registry)
+    rows: list[Any] = []
+    exact = sorted(grams | inflected)
+    for start in range(0, len(exact), KEY_BATCH):
+        rows.extend(keys.list(filters=[FieldComparison(keys.Model, "key", "in", exact[start : start + KEY_BATCH]), FieldComparison(keys.Model, "target_entity_type", "eq", "item")]) or [])
+    for word in sorted(one for one in words if len(one) >= PARTIAL_LETTERS):
+        rows.extend(keys.list(filters=[FieldComparison(keys.Model, "key", "contains", word), FieldComparison(keys.Model, "target_entity_type", "eq", "item")]) or [])
+    excluded: Optional[frozenset[str]] = None
+    best: dict[str, tuple[int, int, int]] = {}
+    for row in rows:
+        record_id, held = str(row.target_entity_id), str(row.campaign_id or "")
+        if held:
+            if held not in owners:
+                continue
+            reach = 0
+        elif str(row.setting_id or "") == setting_id and setting_id:
+            if excluded is None:
+                excluded = era_excluded(model_registry, requester_id, str(campaign.id))
+            if record_id in excluded:
+                continue
+            reach = 1
+        elif not row.setting_id:
+            reach = 2
+        else:
+            continue
+        tier = key_tier(str(row.key), grams, inflected, words)
+        if tier is None:
+            continue
+        rank = (tier[0], -tier[1], reach)
+        if record_id not in best or rank < best[record_id]:
+            best[record_id] = rank
+    if not best:
+        return ItemsFound(items=[])
+    items = _manager(model_registry, requester_id, _item_manager())
+    found: list[tuple[tuple[int, int, int], str, ItemFound]] = []
+    ids = sorted(best)
+    for start in range(0, len(ids), KEY_BATCH):
+        for item in _live(items, [FieldComparison(items.Model, "id", "in", ids[start : start + KEY_BATCH])]):
+            if getattr(item, "is_template", None):
+                continue
+            system = str(getattr(item, "game_system_id", None) or "")
+            if system and system != system_id:
+                continue
+            name = str(item.name or "")
+            found.append((best[str(item.id)], name.casefold(), ItemFound(id=str(item.id), name=name, kind=item.kind, stack_size=_quantity(item.stack_size))))
+    found.sort(key=lambda one: (one[0], one[1], one[2].id))
+    return ItemsFound(items=[one[2] for one in found[:limit]])
+
+
+def _item_manager() -> Any:
+    from zephyrex.extensions.world_inventory.BLL_WorldInventory import ItemManager  # type: ignore[import-not-found]
+
+    return ItemManager
