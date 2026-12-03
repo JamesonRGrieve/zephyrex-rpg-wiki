@@ -622,3 +622,100 @@ def test_a_places_maps_become_its_scenes_a_floor_each(tmp_path: Path) -> None:
         ("Locations/Lost.md", "floor 0 inn.0.dd2vtt created (scene x, 2 walls; picture gone.png not found, no art)"),
         ("Locations/Odd.md", "floor 0 odd.0.dd2vtt created (scene x, 2 walls; embedded image not a png, jpeg, webp or gif, sent as is)"),
     ]
+
+
+def test_a_floor_with_a_base_sends_its_stamps_as_live_objects(tmp_path: Path) -> None:
+    """Operator, 2026-12-03 (via Zephyrex VTT dbe4dfa): a map's stamps are live VTT objects with
+    depth, not flattened into its picture. A `map:` entry with a level and a base sends the base
+    (stamp-free) as the art and the level's stamps from the composer's features, in scene pixels."""
+    from vault_import.importer import Placed
+    from vault_import.notes import Note
+
+    folder = tmp_path / "Locations"
+    folder.mkdir()
+    uvtt = {"format": 0.3, "image": "aGVsbG8=", "resolution": {"map_size": {"x": 34, "y": 20}, "pixels_per_grid": 100}}
+    (folder / "lantern.0.dd2vtt").write_text(json.dumps(uvtt), encoding="utf-8")
+    (folder / "lantern.1.dd2vtt").write_text(json.dumps({**uvtt, "image": ""}), encoding="utf-8")
+    (folder / "lantern.0.base.png").write_bytes(b"floor")
+    (folder / "lantern.1.base.png").write_bytes(b"upstairs")
+    door = {"pack": "zephyr-cartography-assets", "path": "ai/stamps/interior/door_shut.webp"}
+    features = {
+        "key": "lantern",
+        "width": 34,
+        "features": [
+            {"type": "stamp", "level": "ground", "id": "f-bar", "name": "Bar", "image": {"pack": "p", "path": "bar.webp"}, "x": 2, "y": 3.5, "w": 4, "h": 1, "rotation": 90, "mirror": True, "sort": 0},
+            {"type": "stamp", "level": None, "id": "f-door", "name": "Door", "image": door, "x": 1, "y": 1, "w": 1, "h": 0.2, "sort": 1, "states": {"shut": door, "open": {"pack": "zephyr-cartography-assets", "path": "ai/stamps/interior/door_open.webp"}}},
+            {"type": "room", "level": "ground", "id": "f-room", "x": 0, "y": 0, "w": 10, "h": 10},
+            {"type": "stamp", "level": "floor-2", "id": "f-bed", "name": "Bed", "image": {"pack": "p", "path": "bed.webp"}, "x": 5, "y": 5, "w": 2, "h": 1, "sort": 0},
+            {"type": "stamp", "level": "ground", "id": "f-odd", "name": "Odd", "image": "flat.webp", "x": 1, "y": 1, "w": 1, "h": 1},
+        ],
+    }
+    (folder / "features-lantern.json").write_text(json.dumps(features), encoding="utf-8")
+    (folder / "upstairs.json").write_text(json.dumps(features), encoding="utf-8")
+
+    def place(name: str, meta: dict[str, Any], record_id: str) -> Placed:
+        note = Note(f"Locations/{name}.md", {"entity_type": "location", **meta}, "", source=folder / f"{name}.md")
+        return Placed(note, "location", {"campaign_id": "c1", "setting_id": None}, {"id": record_id, "campaign_id": "c1"})
+
+    class Back:
+        def __init__(self) -> None:
+            self.asks: list[dict[str, Any]] = []
+
+        def extensions(self) -> set[str]:
+            return {"rpg_scene"}
+
+        def upload(self, name: str, content_type: str, content: bytes) -> dict[str, Any]:
+            return {"id": f"asset:{name}"}
+
+        def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+            ask = body["map_location"]
+            self.asks.append(ask)
+            return {"created": True, "name": "x", "walls": 0, **({"stamps": len(ask["stamps"])} if "stamps" in ask else {})}
+
+    back = Back()
+    importer = Importer(back)  # type: ignore[arg-type]
+    importer._maps(
+        [
+            place(
+                "Lantern",
+                {
+                    "map": [
+                        {"file": "lantern.0.dd2vtt", "level": "ground", "base": "lantern.0.base.png"},
+                        {"file": "lantern.1.dd2vtt", "level": "floor-2", "base": "lantern.1.base.png", "features": "upstairs.json"},
+                    ]
+                },
+                "p1",
+            ),
+            place("Levelled", {"map": [{"file": "lantern.1.dd2vtt", "level": "ground"}]}, "p2"),
+            place("Baseless", {"map": [{"file": "lantern.1.dd2vtt", "level": "ground", "base": "gone.png"}]}, "p3"),
+            place("Featureless", {"map": [{"file": "lantern.1.dd2vtt", "level": "ground", "base": "lantern.1.base.png", "features": "none.json"}]}, "p4"),
+        ]
+    )
+    ground, upstairs = back.asks[0], back.asks[1]
+    assert (ground["asset_id"], ground["uvtt"]["image"]) == ("asset:lantern.0.base.png", "")
+    assert ground["stamps"] == [
+        {"id": "f-bar", "name": "Bar", "pack": "p", "path": "bar.webp", "x": 200.0, "y": 350.0, "width": 400.0, "height": 100.0, "rotation": 90, "mirror": True, "sort": 0, "states": {}},
+        {
+            "id": "f-door",
+            "name": "Door",
+            "pack": "zephyr-cartography-assets",
+            "path": "ai/stamps/interior/door_shut.webp",
+            "x": 100.0,
+            "y": 100.0,
+            "width": 100.0,
+            "height": 20.0,
+            "rotation": 0,
+            "mirror": False,
+            "sort": 1,
+            "states": {"shut": door, "open": {"pack": "zephyr-cartography-assets", "path": "ai/stamps/interior/door_open.webp"}},
+        },
+    ]
+    assert [one["id"] for one in upstairs["stamps"]] == ["f-bed"]
+    assert all("stamps" not in ask for ask in back.asks[2:])
+    assert importer.report.maps == [
+        ("Locations/Lantern.md", "floor 0 lantern.0.dd2vtt created (scene x, 0 walls, 2 stamps; 1 stamps unreadable, left out)"),
+        ("Locations/Lantern.md", "floor 1 lantern.1.dd2vtt created (scene x, 0 walls, 1 stamps)"),
+        ("Locations/Levelled.md", "floor 0 lantern.1.dd2vtt created (scene x, 0 walls; a level without a base: no stamps)"),
+        ("Locations/Baseless.md", "floor 0 lantern.1.dd2vtt created (scene x, 0 walls; base gone.png not found, no stamps)"),
+        ("Locations/Featureless.md", "floor 0 lantern.1.dd2vtt created (scene x, 0 walls; features none.json not found, no stamps)"),
+    ]

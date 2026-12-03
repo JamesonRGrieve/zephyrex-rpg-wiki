@@ -224,6 +224,14 @@ def _text(value: Any) -> Optional[str]:
     return text or None
 
 
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _positive(value: Any) -> bool:
+    return _number(value) and value > 0
+
+
 def _instant(value: Any) -> Optional[datetime]:
     """A stamp as an instant in UTC, however it was written (the server answers without a zone)."""
     if not value:
@@ -1390,7 +1398,8 @@ class Importer:
 
     def _map_entries(self, note: Note) -> list[dict[str, Any]]:
         """A place note's maps, ground floor first: its `map:` (one file or a list; an entry a file
-        name, or {file, name, grid}; paths read against the note's own folder), else a Universal VTT
+        name, or {file, name, grid, picture, level, base, features}; paths read against the note's
+        own folder), else a Universal VTT
         file beside it with its name. A picture beside it with its name is its picture, never its map
         (the vaults' are illustrations, not maps drawn to a grid)."""
         raw = note.meta.get("map")
@@ -1403,9 +1412,19 @@ class Importer:
             if isinstance(item, str) and item.strip():
                 entries.append({"file": item.strip(), "grid": grid})
             elif isinstance(item, dict) and _text(item.get("file")):
-                entries.append({"file": _text(item.get("file")), "name": _text(item.get("name")), "grid": item.get("grid", grid), "picture": _text(item.get("picture"))})
+                entries.append(
+                    {
+                        "file": _text(item.get("file")),
+                        "name": _text(item.get("name")),
+                        "grid": item.get("grid", grid),
+                        "picture": _text(item.get("picture")),
+                        "level": _text(item.get("level")),
+                        "base": _text(item.get("base")),
+                        "features": _text(item.get("features")),
+                    }
+                )
             else:
-                self.report.unread.setdefault(note.path, []).append(f"map: {item!r} (a file name, or {{file, name, grid}})")
+                self.report.unread.setdefault(note.path, []).append(f"map: {item!r} (a file name, or {{file, name, grid, picture, level, base, features}})")
         return entries
 
     def _maps(self, placed: list[Placed]) -> None:
@@ -1481,6 +1500,23 @@ class Importer:
                         missing = f"; picture {named} {'not a picture' if found.is_file() else 'not found'}, no art"
                 else:
                     picture = next((path.with_suffix(kind) for kind in MAP_PICTURES if path.with_suffix(kind).is_file()), None)
+        if entry.get("base"):
+            # Live stamps (operator, 2026-12-03, via Zephyrex VTT dbe4dfa): the floor's stamp-free
+            # base is the art, and its stamps go as VTT objects with depth.
+            base = one.note.source.parent / str(entry["base"])
+            if base.is_file() and base.suffix.lower() in MAP_PICTURES:
+                # The base replaces every other art (and what was said about it).
+                picture, art, missing = base, None, ""
+                if isinstance(ask.get("uvtt"), dict) and ask["uvtt"].get("image"):
+                    ask["uvtt"] = {**ask["uvtt"], "image": ""}
+                stamps, note = self._stamps(one, entry, path, ask.get("uvtt"))
+                if stamps is not None:
+                    ask["stamps"] = stamps
+                missing += note
+            else:
+                missing += f"; base {entry['base']} {'not a picture' if base.is_file() else 'not found'}, no stamps"
+        elif entry.get("level"):
+            missing += "; a level without a base: no stamps"
         try:
             if art is not None:
                 ask["asset_id"] = str(self.api.upload(art[0], art[1], art[2])["id"])
@@ -1493,7 +1529,65 @@ class Importer:
         except ApiError as error:
             self.report.maps.append((one.note.path, f"{where} refused ({error.detail})"))
             return
-        self.report.maps.append((one.note.path, f"{where} {'created' if made.get('created') else 'updated'} (scene {made.get('name')}, {made.get('walls', 0)} walls{missing})"))
+        stamped = f", {made.get('stamps', len(ask['stamps']))} stamps" if "stamps" in ask else ""
+        self.report.maps.append((one.note.path, f"{where} {'created' if made.get('created') else 'updated'} (scene {made.get('name')}, {made.get('walls', 0)} walls{stamped}{missing})"))
+
+    def _stamps(self, one: Placed, entry: dict[str, Any], path: Path, uvtt: Any) -> tuple[Optional[list[dict[str, Any]]], str]:
+        """The floor's stamps for map_location (Zephyrex VTT dbe4dfa), or none and why: the
+        composer's features (the entry's `features:`, else features-<key>.json beside the map, key
+        the map file's name up to its first dot), its type "stamp" features on the entry's level (a
+        feature with no level is the ground's), in scene pixels from the top-left: x, y, w and h
+        times the scene's width (the Universal VTT file's map_size.x × pixels_per_grid) over the
+        features' width."""
+        level = entry.get("level")
+        if not level:
+            return None, "; a base without a level: no stamps"
+        assert one.note.source is not None
+        named = entry.get("features") or f"features-{path.name.split('.')[0]}.json"
+        found = one.note.source.parent / str(named)
+        try:
+            features = json.loads(found.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None, f"; features {named} not found, no stamps"
+        except (ValueError, UnicodeDecodeError) as error:
+            return None, f"; features {named} not readable ({error}), no stamps"
+        resolution = uvtt.get("resolution") if isinstance(uvtt, dict) else None
+        size = resolution.get("map_size") if isinstance(resolution, dict) else None
+        grid = resolution.get("pixels_per_grid") if isinstance(resolution, dict) else None
+        across = features.get("width") if isinstance(features, dict) else None
+        if not (isinstance(size, dict) and _positive(size.get("x")) and _positive(grid) and _positive(across)):
+            return None, "; no scene size (a .dd2vtt's map_size and pixels_per_grid) or features width, no stamps"
+        scale = float(size["x"]) * float(grid) / float(across)
+        stamps: list[dict[str, Any]] = []
+        skipped = 0
+        for feature in features.get("features") or []:
+            if not isinstance(feature, dict) or feature.get("type") != "stamp":
+                continue
+            if not (feature.get("level") == level or (feature.get("level") is None and level == "ground")):
+                continue
+            image = feature.get("image")
+            box = [feature.get(key) for key in ("x", "y", "w", "h")]
+            if not (isinstance(image, dict) and _text(image.get("pack")) and _text(image.get("path")) and _text(feature.get("id")) and all(_number(one) for one in box)):
+                skipped += 1
+                continue
+            states = feature.get("states") if isinstance(feature.get("states"), dict) else {}
+            stamps.append(
+                {
+                    "id": str(feature["id"]),
+                    "name": str(feature.get("name") or ""),
+                    "pack": str(image["pack"]),
+                    "path": str(image["path"]),
+                    "x": box[0] * scale,
+                    "y": box[1] * scale,
+                    "width": box[2] * scale,
+                    "height": box[3] * scale,
+                    "rotation": feature.get("rotation") if _number(feature.get("rotation")) else 0,
+                    "mirror": bool(feature.get("mirror")),
+                    "sort": feature.get("sort") if _number(feature.get("sort")) else 0,
+                    "states": {str(name): {"pack": str(one["pack"]), "path": str(one["path"])} for name, one in states.items() if isinstance(one, dict) and one.get("pack") and one.get("path")},
+                }
+            )
+        return stamps, f"; {skipped} stamps unreadable, left out" if skipped else ""
 
     def _mend_and_validate(self) -> None:
         """Each scenario the run touched mended as scenario_repair mends it (a pointer opening written
