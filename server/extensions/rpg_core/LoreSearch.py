@@ -16,12 +16,13 @@ request; the embedder is registered by the composing app (register_embedder) or 
 WIKI_EMBED_URL and WIKI_EMBED_MODEL."""
 
 import asyncio
+from contextlib import contextmanager
 import json
 import os
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from pydantic import BaseModel as PlainModel
 from pydantic import Field
@@ -356,45 +357,24 @@ def _ranked(session: Any, sql: str, params: dict[str, Any]) -> list[str]:
     return [str(row[0]) for row in session.execute(statement, params)]
 
 
-def lore_search(
-    model_registry: Any,
-    requester_id: str,
-    campaign_id: str,
-    query: str,
-    k: int = 20,
-    token_budget: int = 2000,
-    kinds: Optional[list[str]] = None,
-    tags: Optional[list[str]] = None,
-    include_setting: bool = True,
-) -> LoreSearched:
-    """The campaign's passages for ``query``, best first, at most ``k`` and ``token_budget``."""
-    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
-    from zephyrex.extensions.rpg_core.BLL_RPGCore import CampaignManager, _manager, era_excluded, world_entities_by_id, world_entities_matching  # type: ignore[import-not-found]
-
-    campaign = _manager(model_registry, requester_id, CampaignManager).get(id=campaign_id)
-    excluded = era_excluded(model_registry, requester_id, campaign_id) if include_setting else frozenset()
-    scope, params = _scope(campaign, include_setting)
-    if kinds:
-        scope += " AND target_entity_type IN :kinds"
-        params["kinds"] = list(kinds)
-    base = f"FROM lore_chunks WHERE deleted_at IS NULL AND {scope}"
-    chunks = _chunks(model_registry)
+@contextmanager
+def _reading(chunks: Any) -> Iterator[Any]:
+    """A session for raw reads, its transaction ended and the session closed however the reads end
+    (Zephyrex RPG, 2026-12-03: lore_search left its read transaction open on a pooled connection,
+    "idle in transaction" for 49 minutes, holding back CREATE INDEX CONCURRENTLY and vacuum)."""
     session = chunks.db
-    methods: dict[str, str] = {}
-    rankings: dict[str, list[str]] = {}
+    try:
+        yield session
+    finally:
+        try:
+            session.rollback()
+        finally:
+            session.close()
 
-    # exact: each named record's first passage, in world_entities_matching's order.
-    named = world_entities_matching(model_registry, requester_id, campaign_id, query, limit=k, include_setting=include_setting, tags=tags)
-    order = [entity.id for entity in named.world_entities]
-    exact: list[str] = []
-    if order:
-        first = {
-            str(row.target_entity_id): str(row.id)
-            for row in chunks.list(filters=[FieldComparison(chunks.Model, "target_entity_id", "in", order), FieldComparison(chunks.Model, "position", "eq", 0)]) or []
-        }
-        exact = [first[one] for one in order if one in first]
-    methods["exact"] = "used"
 
+def _text_ranked(session: Any, base: str, params: dict[str, Any], query: str, rankings: dict[str, list[str]], methods: dict[str, str]) -> set[str]:
+    """The full-text and trigram rankings (or the basic word match without them) put on
+    ``rankings``, how each went on ``methods``; answers the table's search columns."""
     columns = search_columns(session.connection())
     if "tsv" in columns:
         rankings["text"] = _ranked(
@@ -420,6 +400,49 @@ def lore_search(
             rankings["text"] = [one for score, one in scored[:RANK_DEPTH] if score > 0]
         methods["text"] = "basic (no full-text index on this database)"
         methods["trigram"] = "unavailable: needs Postgres with pg_trgm"
+    return columns
+
+
+def lore_search(
+    model_registry: Any,
+    requester_id: str,
+    campaign_id: str,
+    query: str,
+    k: int = 20,
+    token_budget: int = 2000,
+    kinds: Optional[list[str]] = None,
+    tags: Optional[list[str]] = None,
+    include_setting: bool = True,
+) -> LoreSearched:
+    """The campaign's passages for ``query``, best first, at most ``k`` and ``token_budget``."""
+    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
+    from zephyrex.extensions.rpg_core.BLL_RPGCore import CampaignManager, _manager, era_excluded, world_entities_by_id, world_entities_matching  # type: ignore[import-not-found]
+
+    campaign = _manager(model_registry, requester_id, CampaignManager).get(id=campaign_id)
+    excluded = era_excluded(model_registry, requester_id, campaign_id) if include_setting else frozenset()
+    scope, params = _scope(campaign, include_setting)
+    if kinds:
+        scope += " AND target_entity_type IN :kinds"
+        params["kinds"] = list(kinds)
+    base = f"FROM lore_chunks WHERE deleted_at IS NULL AND {scope}"
+    chunks = _chunks(model_registry)
+    methods: dict[str, str] = {}
+    rankings: dict[str, list[str]] = {}
+
+    # exact: each named record's first passage, in world_entities_matching's order.
+    named = world_entities_matching(model_registry, requester_id, campaign_id, query, limit=k, include_setting=include_setting, tags=tags)
+    order = [entity.id for entity in named.world_entities]
+    exact: list[str] = []
+    if order:
+        first = {
+            str(row.target_entity_id): str(row.id)
+            for row in chunks.list(filters=[FieldComparison(chunks.Model, "target_entity_id", "in", order), FieldComparison(chunks.Model, "position", "eq", 0)]) or []
+        }
+        exact = [first[one] for one in order if one in first]
+    methods["exact"] = "used"
+
+    with _reading(chunks) as session:
+        columns = _text_ranked(session, base, params, query, rankings, methods)
 
     found = embedder()
     if "embedding" not in columns:
@@ -428,10 +451,12 @@ def lore_search(
         methods["vector"] = "unavailable: no embedder registered (register_embedder, or WIKI_EMBED_URL and WIKI_EMBED_MODEL)"
     else:
         try:
+            # The query embedded before a session opens: no transaction waits on the embedder.
             vector = _vector_literal(found[0]([prefixed(query, query=True)])[0])
-            rankings["vector"] = _ranked(
-                session, f"SELECT id {base} AND embedding IS NOT NULL ORDER BY embedding <=> CAST(:v AS vector), id LIMIT {RANK_DEPTH}", {**params, "v": vector}
-            )
+            with _reading(chunks) as session:
+                rankings["vector"] = _ranked(
+                    session, f"SELECT id {base} AND embedding IS NOT NULL ORDER BY embedding <=> CAST(:v AS vector), id LIMIT {RANK_DEPTH}", {**params, "v": vector}
+                )
             methods["vector"] = "used"
         except Exception as error:  # noqa: BLE001 - the other methods still answer; the reason is reported
             logger.warning(f"lore_search: the embedder failed: {error}")

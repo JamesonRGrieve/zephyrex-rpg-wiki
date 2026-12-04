@@ -1764,6 +1764,40 @@ class TestLoreSearch:
         with pytest.raises(ValueError, match="768"):
             LoreSearch._vector_literal([0.0] * 384)
 
+    def test_a_search_leaves_no_transaction_open(self, server: TestClient, person: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Zephyrex RPG, 2026-12-03: lore_search's raw reads left their session "idle in
+        transaction" on a pooled connection for 49 minutes (it held back CREATE INDEX CONCURRENTLY
+        and vacuum). Every session it opens ends its transaction and closes, the reads failing too."""
+        from zephyrex.extensions.rpg_core import BLL_RPGCore, LoreSearch  # type: ignore[import-not-found]
+
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        opened: list[Any] = []
+        original = BLL_RPGCore.LoreChunkManager.db
+
+        def tracked(manager: Any) -> Any:
+            session = original.fget(manager)  # type: ignore[union-attr]
+            opened.append(session)
+            return session
+
+        monkeypatch.setattr(BLL_RPGCore.LoreChunkManager, "db", property(tracked))
+        campaign = _create(server, person, "campaign", name="Closed Reads")
+        _create(server, person, "person", name="Reed Closer", kind="npc", campaign_id=campaign["id"], entry=[{"type": "p", "children": [{"text": "Keeps the ledger shut."}]}])
+        LoreSearch.lore_search(registry, str(person.id), campaign["id"], "Reed keeps the ledger")
+        assert opened and not [one for one in opened if one.in_transaction()]
+
+        def failing(session: Any, *_args: Any) -> Any:
+            from sqlalchemy import text
+
+            session.execute(text("SELECT 1"))
+            assert session.in_transaction()
+            raise RuntimeError("the read failed")
+
+        opened.clear()
+        monkeypatch.setattr(LoreSearch, "_text_ranked", failing)
+        with pytest.raises(RuntimeError, match="the read failed"):
+            LoreSearch.lore_search(registry, str(person.id), campaign["id"], "Reed")
+        assert opened and not [one for one in opened if one.in_transaction()]
+
 
 
 class TestEmbeddingPace:
