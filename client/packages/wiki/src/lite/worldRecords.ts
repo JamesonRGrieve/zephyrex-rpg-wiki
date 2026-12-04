@@ -397,6 +397,8 @@ const CAMPAIGN_COLUMNS: Columns = {
   clock_minutes: plain('clockMinutes'),
   backend: plain('backend'),
   foundry_world_id: plain('foundryWorldId'),
+  // The VTT's game system (in lite its pack slug, "srd-5e"), as the server's rpg_systems adds it.
+  game_system_id: plain('gameSystemId'),
 };
 /** A playthrough (a campaign with a scenario_id) is never itself a scenario, as the server's
  * _playthrough_is_no_scenario: is_scenario true beside a scenario_id is a 422, whichever an update sets. */
@@ -407,6 +409,13 @@ export function refusePlaythroughScenario(isScenario: boolean | null | undefined
 /** Where a campaign is kept: lite serves its own only (native, or none); a Foundry world is the SaaS edition's. */
 const nativeBackend = z.enum([NATIVE_BACKEND], { message: 'This edition keeps campaigns here only (native)' }).nullish();
 const noWorld = z.null({ message: 'This edition has no Foundry worlds' }).nullish();
+/** A game system's id (in lite, the VTT's pack slug); "" or none is none. */
+const gameSystem = z
+  .string()
+  .trim()
+  .max(120)
+  .nullable()
+  .transform((value) => (value === '' ? null : value));
 const campaignCreate = z.object({
   name,
   description: z.string().default(''),
@@ -418,10 +427,11 @@ const campaignCreate = z.object({
   scenario_id: reference.default(null),
   backend: nativeBackend,
   foundry_world_id: noWorld,
+  game_system_id: gameSystem.default(null),
 });
 // A null provenance or source is "not given"; "" clears the source (as the server's).
 const campaignUpdate = z
-  .object({ name, description: z.string(), setting_id: reference, provenance: z.string().nullable(), source: z.string().nullable(), is_scenario: z.boolean().nullable(), backend: nativeBackend, foundry_world_id: noWorld })
+  .object({ name, description: z.string(), setting_id: reference, provenance: z.string().nullable(), source: z.string().nullable(), is_scenario: z.boolean().nullable(), backend: nativeBackend, foundry_world_id: noWorld, game_system_id: gameSystem })
   .partial();
 
 /** A picture by link (an https address; "" or none is none), as a 422 on its field. */

@@ -46,6 +46,9 @@ model Campaign {
   backend      String?
   /// The Foundry world of a foundry campaign (the SaaS edition's; always none here).
   foundryWorldId String?
+  /// The rules it runs on: a game system's id, in lite the VTT's pack slug ("srd-5e"); the server's
+  /// is zephyrex-vtt's rpg_systems game_system_id. A playthrough takes its scenario's.
+  gameSystemId String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime
   updatedById  String?
