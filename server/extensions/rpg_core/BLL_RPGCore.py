@@ -2652,15 +2652,15 @@ def known_names(model_registry: Any, requester_id: str, campaign_id: str) -> Kno
     from zephyrex.logic.AbstractLogicManager.models import FieldComparison
 
     _manager(model_registry, requester_id, CampaignManager).get(id=campaign_id)
-    root = env("ROOT_ID")
-    every_pc = [row for row in _listed(_manager(model_registry, root, PersonManager), campaign_id=campaign_id, kind="pc") if not getattr(row, "is_template", None)]
+    # Trusted reads (ROOT's permissions, live rows only; server-framework f03933b): the access check is above.
+    every_pc = [row for row in PersonManager.trusted(model_registry).list(campaign_id=campaign_id, kind="pc") or [] if not getattr(row, "is_template", None)]
     pcs = sorted(str(row.id) for row in every_pc)
     if not pcs:
         return KnownNames(party=[], by_pc={})
-    facts = _manager(model_registry, root, KnownFactManager)
+    facts = KnownFactManager.trusted(model_registry)
     everyone = set(pcs) | _known_to_party(model_registry, campaign_id)
     knows: dict[str, set[str]] = {one: set(everyone) for one in pcs}
-    for row in _listed(facts, filters=[FieldComparison(facts.Model, "person_id", "in", pcs)]):
+    for row in facts.list(filters=[FieldComparison(facts.Model, "person_id", "in", pcs)]) or []:
         if row.target_entity_type == "person" and not (row.text or None) and str(row.person_id) in knows:
             knows[str(row.person_id)].add(str(row.target_entity_id))
     seen = _manager(model_registry, requester_id, PersonManager)
@@ -2671,15 +2671,14 @@ def known_names(model_registry: Any, requester_id: str, campaign_id: str) -> Kno
 def _known_to_party(model_registry: Any, campaign_id: str) -> set[str]:
     """The campaign's persons the party knows by name from the start: marked known_to_party, or (a
     playthrough copied before the mark was) of the same name as one so marked in its scenario."""
-    root = env("ROOT_ID")
-    people = [row for row in _listed(_manager(model_registry, root, PersonManager), campaign_id=campaign_id) if not getattr(row, "is_template", None)]
+    people = [row for row in PersonManager.trusted(model_registry).list(campaign_id=campaign_id) or [] if not getattr(row, "is_template", None)]
     known = {str(row.id) for row in people if getattr(row, "known_to_party", None)}
     try:
-        scenario_id = getattr(_manager(model_registry, root, CampaignManager).get(id=campaign_id), "scenario_id", None)
+        scenario_id = getattr(CampaignManager.trusted(model_registry).get(id=campaign_id), "scenario_id", None)
     except HTTPException:
         scenario_id = None
     if scenario_id:
-        marked = {str(row.name) for row in _listed(_manager(model_registry, root, PersonManager), campaign_id=str(scenario_id)) if getattr(row, "known_to_party", None)}
+        marked = {str(row.name) for row in PersonManager.trusted(model_registry).list(campaign_id=str(scenario_id)) or [] if getattr(row, "known_to_party", None)}
         known |= {str(row.id) for row in people if str(row.name) in marked}
     return known
 
@@ -2746,8 +2745,8 @@ def campaign_of_call(model_registry: Any, arguments: Any) -> Optional[str]:
         named.append(str(arguments["target_entity_id"]))
     for record_id in named:
         for manager_class in WORLD_ENTITY_MANAGERS.values():
-            manager = _manager(model_registry, env("ROOT_ID"), manager_class)
-            for row in _listed(manager, filters=[FieldComparison(manager.Model, "id", "in", [record_id])]):
+            manager = manager_class.trusted(model_registry)
+            for row in manager.list(filters=[FieldComparison(manager.Model, "id", "in", [record_id])]) or []:
                 campaign_id = getattr(row, "campaign_id", None)
                 if campaign_id:
                     return str(campaign_id)
@@ -2772,8 +2771,8 @@ def _world_holds(context: HookContext) -> None:
     world = context.kwarg("foundry_world_id", default=None)
     if not world:
         return
-    instances = ProviderInstanceManager(requester_id=env("ROOT_ID"), model_registry=context.manager.model_registry)
-    if not _listed(instances, filters=[FieldComparison(instances.Model, "id", "in", [str(world)])]):
+    instances = ProviderInstanceManager.trusted(context.manager.model_registry)
+    if not instances.list(filters=[FieldComparison(instances.Model, "id", "in", [str(world)])]):
         raise HTTPException(status_code=422, detail="foundry_world_id names no Foundry world (provider instance)")
 
 
@@ -2819,8 +2818,8 @@ def campaign_backend(
     wanted = campaign_id or campaign_of_call(model_registry, {"person_id": person_id} if person_id else {})
     if not wanted:
         return native
-    campaigns = _manager(model_registry, env("ROOT_ID"), CampaignManager)
-    rows = _listed(campaigns, filters=[FieldComparison(campaigns.Model, "id", "in", [str(wanted)])])
+    campaigns = CampaignManager.trusted(model_registry)
+    rows = campaigns.list(filters=[FieldComparison(campaigns.Model, "id", "in", [str(wanted)])]) or []
     if not rows:
         return native
     backend = getattr(rows[0], "backend", None) or NATIVE_BACKEND

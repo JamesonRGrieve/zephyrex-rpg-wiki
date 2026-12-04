@@ -1771,15 +1771,19 @@ class TestLoreSearch:
         from zephyrex.extensions.rpg_core import BLL_RPGCore, LoreSearch  # type: ignore[import-not-found]
 
         registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        from contextlib import contextmanager
+
         opened: list[Any] = []
-        original = BLL_RPGCore.LoreChunkManager.db
+        original = BLL_RPGCore.LoreChunkManager.read_session
 
+        @contextmanager
         def tracked(manager: Any) -> Any:
-            session = original.fget(manager)  # type: ignore[union-attr]
-            opened.append(session)
-            return session
+            # The framework's read session (server-framework f03933b), each one it hands out kept.
+            with original(manager) as session:
+                opened.append(session)
+                yield session
 
-        monkeypatch.setattr(BLL_RPGCore.LoreChunkManager, "db", property(tracked))
+        monkeypatch.setattr(BLL_RPGCore.LoreChunkManager, "read_session", tracked)
         campaign = _create(server, person, "campaign", name="Closed Reads")
         _create(server, person, "person", name="Reed Closer", kind="npc", campaign_id=campaign["id"], entry=[{"type": "p", "children": [{"text": "Keeps the ledger shut."}]}])
         LoreSearch.lore_search(registry, str(person.id), campaign["id"], "Reed keeps the ledger")

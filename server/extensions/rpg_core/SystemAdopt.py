@@ -432,7 +432,7 @@ def adopt_settings(model_registry: Any, slugs: list[str], dry_run: bool = True, 
     with ``merge_copies``, the accounts' copies inside the first merged into one first."""
     from fastapi import HTTPException
 
-    from zephyrex.extensions.rpg_core.BLL_RPGCore import SettingManager, _listed, _manager  # type: ignore[import-not-found]
+    from zephyrex.extensions.rpg_core.BLL_RPGCore import SettingManager, _manager  # type: ignore[import-not-found]
     from zephyrex.lib.Environment import env
 
     if not slugs:
@@ -441,10 +441,10 @@ def adopt_settings(model_registry: Any, slugs: list[str], dry_run: bool = True, 
         raise HTTPException(status_code=422, detail="A setting is named once")
     # The shared copy's author: the template account (an earlier run's SYSTEM rows move to it too).
     system = env("TEMPLATE_ID")
-    settings = _manager(model_registry, env("ROOT_ID"), SettingManager)
+    settings = SettingManager.trusted(model_registry)
     found = []
     for slug in slugs:
-        rows = _listed(settings, slug=slug)
+        rows = settings.list(slug=slug) or []
         if not rows:
             raise HTTPException(status_code=404, detail=f"No setting has the slug {slug!r}")
         found.append(rows[0])

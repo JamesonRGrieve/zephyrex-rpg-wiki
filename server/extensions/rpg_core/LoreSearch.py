@@ -16,13 +16,12 @@ request; the embedder is registered by the composing app (register_embedder) or 
 WIKI_EMBED_URL and WIKI_EMBED_MODEL."""
 
 import asyncio
-from contextlib import contextmanager
 import json
 import os
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Optional
 
 from pydantic import BaseModel as PlainModel
 from pydantic import Field
@@ -357,21 +356,6 @@ def _ranked(session: Any, sql: str, params: dict[str, Any]) -> list[str]:
     return [str(row[0]) for row in session.execute(statement, params)]
 
 
-@contextmanager
-def _reading(chunks: Any) -> Iterator[Any]:
-    """A session for raw reads, its transaction ended and the session closed however the reads end
-    (Zephyrex RPG, 2026-12-03: lore_search left its read transaction open on a pooled connection,
-    "idle in transaction" for 49 minutes, holding back CREATE INDEX CONCURRENTLY and vacuum)."""
-    session = chunks.db
-    try:
-        yield session
-    finally:
-        try:
-            session.rollback()
-        finally:
-            session.close()
-
-
 def _text_ranked(session: Any, base: str, params: dict[str, Any], query: str, rankings: dict[str, list[str]], methods: dict[str, str]) -> set[str]:
     """The full-text and trigram rankings (or the basic word match without them) put on
     ``rankings``, how each went on ``methods``; answers the table's search columns."""
@@ -441,7 +425,7 @@ def lore_search(
         exact = [first[one] for one in order if one in first]
     methods["exact"] = "used"
 
-    with _reading(chunks) as session:
+    with chunks.read_session() as session:
         columns = _text_ranked(session, base, params, query, rankings, methods)
 
     found = embedder()
@@ -453,7 +437,7 @@ def lore_search(
         try:
             # The query embedded before a session opens: no transaction waits on the embedder.
             vector = _vector_literal(found[0]([prefixed(query, query=True)])[0])
-            with _reading(chunks) as session:
+            with chunks.read_session() as session:
                 rankings["vector"] = _ranked(
                     session, f"SELECT id {base} AND embedding IS NOT NULL ORDER BY embedding <=> CAST(:v AS vector), id LIMIT {RANK_DEPTH}", {**params, "v": vector}
                 )
