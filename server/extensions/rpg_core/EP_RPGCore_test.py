@@ -1016,6 +1016,8 @@ def _start_with(server: TestClient, user: Any, scenario_id: str, pregens: list[s
 def _started(server: TestClient, user: Any, start: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
     """A done start's playthrough and id map."""
     assert start["state"] == "done", start
+    # The framework job's result says the same as the start's own fields (server-framework fb98c3b).
+    assert start["result"] == {"campaign_id": start["campaign_id"], "id_map": json.loads(start["id_map"])}, start
     campaign = server.get(f"/v1/campaign/{start['campaign_id']}", headers=_headers(user)).json()["campaign"]
     return campaign, json.loads(start["id_map"])
 
@@ -2737,10 +2739,11 @@ class TestStalledStart:
         monkeypatch.setattr(BLL_RPGCore, "START_STALE_SECONDS", 0)
         failed = server.get(f"/v1/campaign_start/{died.id}", headers=_headers(person)).json()["campaign_start"]
         assert failed["state"] == "failed", failed
-        assert failed["error"].startswith("The start stopped at copying properties (10 of 13): no progress since ")
+        assert failed["error"].startswith("The job stopped at copying properties (10 of 13): no progress since ")
         assert failed["error"].endswith("its worker gone; the partial copy was undone"), failed["error"]
         assert server.get(f"/v1/campaign/{half['id']}", headers=_headers(person)).status_code == 404
         assert server.get(f"/v1/location/{inn['id']}", headers=_headers(person)).status_code == 404
+        assert failed["result"] is None and failed["heartbeat_at"] is None
         # Before any campaign was made: failed, nothing to undo; an ended start stays as it ended.
         nothing = server.get(f"/v1/campaign_start/{early.id}", headers=_headers(person)).json()["campaign_start"]
         assert (nothing["state"], nothing["error"].endswith("; nothing had been copied")) == ("failed", True)
