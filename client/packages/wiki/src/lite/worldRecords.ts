@@ -532,13 +532,21 @@ export const campaigns: ResourceSpec<CampaignRow, z.infer<typeof campaignCreate>
     return count === 0 ? null : prisma.campaign.findUnique({ where: { id } });
   },
   async remove(id) {
-    // Its places and people stay, unscoped, as the server's optional foreign keys leave them.
+    // Its own records go with it, as the server's remove_campaign_records takes them (Zephyrex RPG,
+    // 2026-11-22: deleted playthroughs left every record copied into them): each through its own
+    // remove, so its links go as they would one by one; newest kind first, as the server's.
+    for (const [model, spec] of campaignRecords()) {
+      const rows = await (prisma[model] as unknown as { findMany: (args: object) => Promise<{ id: string }[]> }).findMany({
+        where: { campaignId: id, deletedAt: null },
+        select: { id: true },
+      });
+      for (const row of rows) await spec.remove(row.id);
+    }
+    // Then what only the campaign held: its people's moves, its known facts, its overlays on its
+    // setting's canon.
     await prisma.$transaction([
-      prisma.location.updateMany({ where: { campaignId: id }, data: { campaignId: null } }),
-      prisma.person.updateMany({ where: { campaignId: id }, data: { campaignId: null } }),
-      prisma.faction.updateMany({ where: { campaignId: id }, data: { campaignId: null } }),
-      prisma.item.updateMany({ where: { campaignId: id }, data: { campaignId: null } }),
-      // Its overlays on its setting's canon are its own, and go with it.
+      prisma.personMove.deleteMany({ where: { campaignId: id } }),
+      prisma.knownFact.deleteMany({ where: { campaignId: id } }),
       prisma.campaignOverlay.deleteMany({ where: { campaignId: id } }),
       prisma.campaign.delete({ where: { id } }),
     ]);
@@ -546,6 +554,26 @@ export const campaigns: ResourceSpec<CampaignRow, z.infer<typeof campaignCreate>
   // The server's CampaignModel also answers its owner; lite has one person and no accounts.
   fields: (row) => ({ ...fieldsOf(CAMPAIGN_COLUMNS, row), user_id: null }),
 };
+
+/**
+ * A campaign's record kinds, in the order its delete takes them (the server's _SCENARIO_RECORDS,
+ * newest kind first): each one's Prisma model and its spec. A function, since the specs are made
+ * further down this module.
+ */
+export function campaignRecords(): readonly (readonly [CampaignRecordModel, { remove: (id: string) => Promise<void> }])[] {
+  return [
+    ['hook', hooks],
+    ['journal', journals],
+    ['item', items],
+    ['person', people],
+    ['faction', factions],
+    ['location', locations],
+    ['status', statuses],
+    ['taxon', taxa],
+    ['propertyKit', propertyKits],
+  ];
+}
+type CampaignRecordModel = 'hook' | 'journal' | 'item' | 'person' | 'faction' | 'location' | 'status' | 'taxon' | 'propertyKit';
 
 // ---- location (a place) ----------------------------------------------------------------------
 
