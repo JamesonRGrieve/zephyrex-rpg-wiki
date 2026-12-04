@@ -2749,3 +2749,70 @@ class TestStalledStart:
         assert (nothing["state"], nothing["error"].endswith("; nothing had been copied")) == ("failed", True)
         again = server.get(f"/v1/campaign_start/{died.id}", headers=_headers(person)).json()["campaign_start"]
         assert again["error"] == failed["error"]
+
+
+class TestPartySightings:
+    """Operator, 2026-12-04 (via Zephyrex VTT): "True locations of npcs should never be shown on the
+    area maps etc unless they are known. Last known location only ... and people never seen
+    shouldn't be shown at all." The wiki keeps where the party last saw each person."""
+
+    def test_the_latest_sighting_is_kept_read_by_the_table_and_never_copied(self, server: TestClient, person: Any, other: Any) -> None:
+        from fastapi import HTTPException
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+        from zephyrex.extensions.rpg_core import BLL_RPGCore  # type: ignore[import-not-found]
+
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        call = lambda name, who, *args: loaded_ability(registry, "rpg_core", name)(registry, str(who.id), *args)  # noqa: E731
+        realm = _create(server, person, "setting", name="Sighting Realms")
+        scenario = _create(server, person, "campaign", name="Sighting Scenario", setting_id=realm["id"], is_scenario=True)
+        elsewhere = _create(server, person, "campaign", name="Sighting Elsewhere")
+        inn = _create(server, person, "location", name="Sighting Inn", kind="building", campaign_id=scenario["id"])
+        road = _create(server, person, "location", name="Sighting Road", kind="region", setting_id=realm["id"])
+        mags = _create(server, person, "person", name="Sighting Mags", kind="npc", campaign_id=scenario["id"])
+        sage = _create(server, person, "person", name="Sighting Sage", kind="npc", setting_id=realm["id"])
+        stranger = _create(server, person, "person", name="Sighting Stranger", kind="npc", campaign_id=elsewhere["id"])
+
+        recorded = call("record_sightings", person, scenario["id"], [
+            {"person_id": mags["id"], "location_id": inn["id"], "seen_at": "2026-12-04T01:00:00Z"},
+            {"person_id": sage["id"], "location_id": road["id"], "seen_at": "2026-12-04T01:30:00Z"},
+        ])
+        assert recorded == {"recorded": 2}
+        # An older sighting changes nothing; a newer one moves her.
+        assert call("record_sightings", person, scenario["id"], [{"person_id": mags["id"], "location_id": road["id"], "seen_at": "2026-12-04T00:00:00Z"}]) == {"recorded": 0}
+        assert call("record_sightings", person, scenario["id"], [{"person_id": mags["id"], "location_id": road["id"], "seen_at": "2026-12-04T02:00:00Z"}]) == {"recorded": 1}
+        seen = call("party_sightings", person, scenario["id"])["sightings"]
+        assert [(one["person_id"], one["location_id"]) for one in seen] == [(mags["id"], road["id"]), (sage["id"], road["id"])]
+        assert seen[0]["seen_at"].startswith("2026-12-04T02:00:00")
+
+        # Another campaign's person, a missing field, another user: refused.
+        for who, args in (
+            (person, [{"person_id": stranger["id"], "location_id": inn["id"]}]),
+            (person, [{"person_id": mags["id"]}]),
+            (other, [{"person_id": mags["id"], "location_id": inn["id"]}]),
+        ):
+            try:
+                call("record_sightings", who, scenario["id"], args)
+            except HTTPException as error:
+                assert error.status_code in (403, 404, 422), (error.status_code, error.detail)
+            else:
+                raise AssertionError(args)
+        try:
+            call("party_sightings", other, scenario["id"])
+        except HTTPException as error:
+            assert error.status_code in (403, 404)
+        else:
+            raise AssertionError("another user read the party's sightings")
+
+        # A start's party has seen no one.
+        start = _start(server, person, scenario["id"])
+        assert start["state"] == "done", start
+        assert call("party_sightings", person, start["campaign_id"]) == {"sightings": []}
+
+        # A deleted person drops out; deleting the campaign takes its sightings with it.
+        gone = _delete(server, person, "person", mags["id"])
+        assert gone.status_code in (200, 204), gone.text
+        assert [one["person_id"] for one in call("party_sightings", person, scenario["id"])["sightings"]] == [sage["id"]]
+        removed = _delete(server, person, "campaign", scenario["id"])
+        assert removed.status_code in (200, 204), removed.text
+        rows = BLL_RPGCore.PartySightingManager.trusted(registry)
+        assert rows.list(campaign_id=scenario["id"]) == []

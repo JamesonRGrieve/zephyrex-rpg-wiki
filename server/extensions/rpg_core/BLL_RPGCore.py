@@ -2399,6 +2399,46 @@ class KnownFactManager(AbstractBLLManager, RouterMixin):
 KnownFactModel.Manager = KnownFactManager
 
 
+class PartySightingModel(ApplicationModel.Optional, UpdateMixinModel.Optional, metaclass=ModelMeta):
+    """Where the party last saw a person (operator, 2026-12-04, via Zephyrex VTT: "True locations of
+    npcs should never be shown on the area maps etc unless they are known. Last known location only
+    ... and people never seen shouldn't be shown at all."). One live row per campaign and person:
+    the latest sighting. Written by rpg-ai as scenes change (record_sightings), read by the VTT's
+    scene scope (party_sightings); never copied by a start (a new party has seen no one)."""
+
+    Manager: ClassVar[Type["PartySightingManager"]] = None
+    table_comment: ClassVar[str] = "Where a campaign's party last saw a person: one row per campaign and person."
+
+    campaign_id: Optional[str] = Field(None, description="FK → campaigns.id; the party's campaign")
+    person_id: Optional[str] = Field(None, description="FK → persons.id; who was seen")
+    location_id: Optional[str] = Field(None, description="FK → locations.id; where they were last seen")
+    seen_at: Optional[datetime] = Field(None, description="When the party last saw them (UTC)")
+
+    class Create(BaseModel):
+        campaign_id: str = Field(...)
+        person_id: str = Field(...)
+        location_id: str = Field(...)
+        seen_at: Optional[datetime] = None
+
+    class Update(BaseModel):
+        location_id: Optional[str] = None
+        seen_at: Optional[datetime] = None
+
+    class Search(ApplicationModel.Search):
+        pass
+
+
+class PartySightingManager(AbstractBLLManager, RouterMixin):
+    """Internal: written and read as SYSTEM by record_sightings and party_sightings (Sightings.py),
+    which check the campaign first."""
+
+    _model = PartySightingModel
+    routes_to_register: ClassVar[list[RouteType] | None] = []
+
+
+PartySightingModel.Manager = PartySightingManager
+
+
 def _known_text(value: Any) -> Optional[str]:
     text = str(value).strip() if value is not None else ""
     if len(text) > MAX_KNOWN_FACT:
@@ -3751,6 +3791,8 @@ def remove_campaign_records(model_registry: Any, requester_id: str, campaign_ids
             drop("attachment", links, [str(row.id) for row in touching(links, ("target_entity_id",), record_ids)])
     facts = _manager(model_registry, requester_id, KnownFactManager)
     drop("knownfact", facts, [str(row.id) for row in facts.list(filters=[FieldComparison(facts.Model, "campaign_id", "in", campaign_ids)]) or []])
+    sightings = PartySightingManager(requester_id=env("SYSTEM_ID"), model_registry=model_registry)
+    drop("partysighting", sightings, [str(row.id) for row in sightings.list(filters=[FieldComparison(sightings.Model, "campaign_id", "in", campaign_ids)]) or []])
     overlays = _manager(model_registry, requester_id, CampaignOverlayManager)
     drop("campaignoverlay", overlays, [str(row.id) for row in overlays.list(filters=[FieldComparison(overlays.Model, "campaign_id", "in", campaign_ids)]) or []])
     moves = _manager(model_registry, requester_id, PersonMoveManager)

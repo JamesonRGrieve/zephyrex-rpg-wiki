@@ -363,6 +363,27 @@ class RPGCoreExtension(AbstractStaticExtension):
         return give_item(model_registry, requester_id, person_id, item_id, quantity).model_dump(mode="json")
 
     @classmethod
+    @ability("record_sightings")
+    def record_sightings(cls, model_registry: Any, requester_id: str, campaign_id: str, sightings: list[dict[str, Any]]) -> dict[str, Any]:
+        """Where the campaign's party last saw each person, as scenes change: sightings
+        [{person_id, location_id, seen_at?}] (now when none), each kept only when newer than the
+        one held: {recorded: n}. The campaign's GM or SYSTEM only; people and places of the
+        campaign or its setting's canon."""
+        from zephyrex.extensions.rpg_core.Sightings import record_sightings  # type: ignore[import-not-found]
+
+        return record_sightings(model_registry, requester_id, campaign_id, sightings).model_dump(mode="json")
+
+    @classmethod
+    @ability("party_sightings")
+    def party_sightings(cls, model_registry: Any, requester_id: str, campaign_id: str) -> dict[str, Any]:
+        """Where the campaign's party last saw each person, for anyone who sees the campaign (the
+        party's knowledge is shared at the table): {sightings: [{person_id, location_id,
+        seen_at}]}, newest first. A person never seen has no row."""
+        from zephyrex.extensions.rpg_core.Sightings import party_sightings  # type: ignore[import-not-found]
+
+        return party_sightings(model_registry, requester_id, campaign_id).model_dump(mode="json")
+
+    @classmethod
     @ability("find_items")
     def find_items(cls, model_registry: Any, requester_id: str, campaign_id: str, text: str, limit: int = 8) -> dict[str, Any]:
         """The kinds of item a line of play could mean ("grabs a tankard off the table"), from what
