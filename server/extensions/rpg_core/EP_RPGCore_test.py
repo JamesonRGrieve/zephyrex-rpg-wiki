@@ -2673,3 +2673,38 @@ class TestCampaignOverlays:
         assert removed.removed.get("campaignoverlay") == 1, removed.removed
         assert overlays(registry, str(person.id), start["campaign_id"])["overlays"] == []
         assert len(overlays(registry, str(person.id), scenario["id"])["overlays"]) == 1
+
+
+class TestStalledStart:
+    """Zephyrex RPG, 2026-12-03: nine starts at once starved two workers past their health check;
+    the supervisor killed them, and a start whose copy died with its worker stayed "running"."""
+
+    def test_a_start_that_stopped_moving_fails_and_its_partial_copy_goes(self, server: TestClient, person: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        from zephyrex.extensions.rpg_core import BLL_RPGCore  # type: ignore[import-not-found]
+
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        starts = BLL_RPGCore._manager(registry, str(person.id), BLL_RPGCore.CampaignStartManager)
+        scenario = _create(server, person, "campaign", name="Stalled Scenario", is_scenario=True)
+        half = _create(server, person, "campaign", name="Stalled Playthrough")
+        inn = _create(server, person, "location", name="Half-copied Inn", kind="building", campaign_id=half["id"])
+        died = starts.create(scenario_id=scenario["id"], state="running", done=10, total=13, step="copying properties")
+        starts.update(id=str(died.id), campaign_id=half["id"])
+        early = starts.create(scenario_id=scenario["id"], state="running", done=0, total=13, step="copying tags")
+
+        # Moving recently: still running, and nothing is touched.
+        polled = server.get(f"/v1/campaign_start/{died.id}", headers=_headers(person)).json()["campaign_start"]
+        assert polled["state"] == "running"
+        assert server.get(f"/v1/campaign/{half['id']}", headers=_headers(person)).status_code == 200
+
+        monkeypatch.setattr(BLL_RPGCore, "START_STALE_SECONDS", 0)
+        failed = server.get(f"/v1/campaign_start/{died.id}", headers=_headers(person)).json()["campaign_start"]
+        assert failed["state"] == "failed", failed
+        assert failed["error"].startswith("The start stopped at copying properties (10 of 13): no progress since ")
+        assert failed["error"].endswith("its worker gone; the partial copy was undone"), failed["error"]
+        assert server.get(f"/v1/campaign/{half['id']}", headers=_headers(person)).status_code == 404
+        assert server.get(f"/v1/location/{inn['id']}", headers=_headers(person)).status_code == 404
+        # Before any campaign was made: failed, nothing to undo; an ended start stays as it ended.
+        nothing = server.get(f"/v1/campaign_start/{early.id}", headers=_headers(person)).json()["campaign_start"]
+        assert (nothing["state"], nothing["error"].endswith("; nothing had been copied")) == ("failed", True)
+        again = server.get(f"/v1/campaign_start/{died.id}", headers=_headers(person)).json()["campaign_start"]
+        assert again["error"] == failed["error"]

@@ -372,6 +372,7 @@ class CampaignStartManager(AbstractBLLManager, RouterMixin):
         row = CampaignStartManager(requester_id=env("SYSTEM_ID"), model_registry=self.model_registry).get(id=id)
         if str(getattr(row, "created_by_user_id", "") or "") != str(self.requester.id):
             raise HTTPException(status_code=404, detail="CampaignStartModel not found")
+        row = settle_stale_start(self.model_registry, str(self.requester.id), row)
         return CampaignStartOne(campaign_start=row.model_dump(mode="json"))
 
 
@@ -4059,6 +4060,48 @@ def _instantiate(model_registry: Any, requester_id: str, campaigns: Any, source:
 # were the test database on NFS, not the thread: with it on local disk the polled start is quick.
 # False copies before answering (the start comes back done), as lite does.
 START_IN_BACKGROUND = True
+# A running start's row is touched this often (seconds) while its copy lives, and one untouched for
+# START_STALE_SECONDS has lost its worker (Zephyrex RPG, 2026-12-03: nine starts at once starved two
+# workers past their health check; the supervisor killed them, and a start stayed "running").
+START_HEARTBEAT_SECONDS = 20
+START_STALE_SECONDS = 180
+
+
+def settle_stale_start(model_registry: Any, requester_id: str, row: Any) -> Any:
+    """A start still "running" whose row hasn't moved for START_STALE_SECONDS, and whose copy runs
+    in no thread of this process, has died with its worker: it is marked failed with why, and its
+    half-made playthrough deleted as the starter (``requester_id``), taking what was copied with it
+    (as a failed start's undo leaves nothing). Answers the row as it now stands."""
+    import threading
+    from datetime import timedelta, timezone
+
+    from zephyrex.lib.Logging import logger
+
+    if getattr(row, "state", None) != "running":
+        return row
+    stamp = getattr(row, "updated_at", None) or getattr(row, "created_at", None)
+    if stamp is None:
+        return row
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) - stamp < timedelta(seconds=START_STALE_SECONDS):
+        return row
+    if any(thread.name == f"campaign-start-{row.id}" and thread.is_alive() for thread in threading.enumerate()):
+        return row
+    starts = _manager(model_registry, requester_id, CampaignStartManager)
+    reason = f"The start stopped at {row.step or 'its first step'} ({row.done or 0} of {row.total or len(START_STEPS)}): no progress since {stamp:%Y-%m-%d %H:%M:%S}Z, its worker gone"
+    starts.update(id=str(row.id), state="failed", error=f"{reason}; undoing the partial copy")
+    outcome = "; nothing had been copied"
+    if getattr(row, "campaign_id", None):
+        try:
+            _manager(model_registry, requester_id, CampaignManager).delete(id=str(row.campaign_id))
+            outcome = "; the partial copy was undone"
+        except HTTPException as error:
+            outcome = "; the partial copy was undone" if error.status_code == 404 else f"; undoing the partial copy failed ({error.detail})"
+        except Exception as error:  # noqa: BLE001 - said on the row; remove_orphaned_records finishes it
+            outcome = f"; undoing the partial copy failed ({error})"
+        logger.warning(f"rpg_core: start {row.id} had stalled ({reason}){outcome}")
+    return starts.update(id=str(row.id), error=f"{reason}{outcome}")
 
 
 def start_campaign(model_registry: Any, requester_id: str, source_campaign_id: str, name: Optional[str] = None, pregens: Optional[list[str]] = None) -> CampaignStartAccepted:
@@ -4076,29 +4119,51 @@ def start_campaign(model_registry: Any, requester_id: str, source_campaign_id: s
     starts = _manager(model_registry, requester_id, CampaignStartManager)
     row = starts.create(scenario_id=source_campaign_id, name=name, state="running", done=0, total=len(START_STEPS), step=START_STEPS[0])
     start_id = str(row.id)
+    # One write at a time to the row: a step's report, the heartbeat, the end.
+    writing = threading.Lock()
+    current = {"step": START_STEPS[0]}
+
+    def write(**fields: Any) -> None:
+        with writing:
+            _manager(model_registry, requester_id, CampaignStartManager).update(id=start_id, **fields)
 
     def report(step: str, done: int, campaign_id: str) -> None:
-        _manager(model_registry, requester_id, CampaignStartManager).update(id=start_id, step=step, done=done, campaign_id=campaign_id)
+        current["step"] = step
+        write(step=step, done=done, campaign_id=campaign_id)
 
     def run() -> None:
         # The finished request's deadline came with its context: the copy has its own time.
         from zephyrex.lib.RequestContext import set_request_deadline_ms
 
         set_request_deadline_ms(None)
+        stopped = threading.Event()
+
+        def beat() -> None:
+            # The row's updated_at moves while the copy lives, however long a step takes: a start
+            # that stops moving has lost its worker (settle_stale_start).
+            while not stopped.wait(START_HEARTBEAT_SECONDS):
+                try:
+                    write(step=current["step"])
+                except Exception:  # noqa: BLE001 - a missed beat is only a missed beat
+                    continue
+
+        threading.Thread(target=contextvars.copy_context().run, args=(beat,), name=f"campaign-start-beat-{start_id}", daemon=True).start()
         try:
-            started = instantiate_campaign(model_registry, requester_id, source_campaign_id, name, progress=report, pregens=pregens)
-        except Exception as error:  # noqa: BLE001 - the start's row says why; the copy was undone
-            detail = getattr(error, "detail", None) or str(error) or type(error).__name__
-            _manager(model_registry, requester_id, CampaignStartManager).update(id=start_id, state="failed", error=str(detail))
-            return
-        _manager(model_registry, requester_id, CampaignStartManager).update(
-            id=start_id,
-            state="done",
-            done=len(START_STEPS),
-            step="done",
-            campaign_id=str(started.campaign["id"]),
-            id_map=json.dumps(started.id_map),
-        )
+            try:
+                started = instantiate_campaign(model_registry, requester_id, source_campaign_id, name, progress=report, pregens=pregens)
+            except Exception as error:  # noqa: BLE001 - the start's row says why; the copy was undone
+                detail = getattr(error, "detail", None) or str(error) or type(error).__name__
+                write(state="failed", error=str(detail))
+                return
+            write(
+                state="done",
+                done=len(START_STEPS),
+                step="done",
+                campaign_id=str(started.campaign["id"]),
+                id_map=json.dumps(started.id_map),
+            )
+        finally:
+            stopped.set()
 
     if not START_IN_BACKGROUND:
         # For now the copy runs before the answer (about 8 s for 120 records with their properties
