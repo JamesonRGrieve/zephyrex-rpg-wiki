@@ -384,10 +384,16 @@ export interface ResourceHooks<T extends Versioned, Create, Extra> {
   /** The records, read only while `enabled` (by default, always). */
   useList(query?: Record<string, string>, enabled?: boolean): SWRResponse<T[], Error>;
   useOne(id: string | null): SWRResponse<T, Error>;
+  /**
+   * Writes answer as soon as the server has saved: the record's own cache takes the saved row at
+   * once, and the resource's lists are read again in the background. `settled()` resolves when the
+   * last write's lists are fresh, for a caller that must see them.
+   */
   useActions(): {
     create(fields: Create): Promise<T>;
     update(seen: T, changes: Fields<T, Extra>): Promise<T>;
     remove(seen: T): Promise<void>;
+    settled(): Promise<void>;
   };
 }
 
@@ -421,16 +427,22 @@ export function resource<T extends Versioned, Create extends object, Extra = obj
     useActions() {
       const client = useClient();
       const { mutate } = useSWRConfig();
-      // A change has every list of this resource, and the record itself, read again.
-      const refresh = async (id?: string) => {
-        await mutate(
-          (key) => typeof key === 'string' && (key === path || key.startsWith(`${path}?`) || key === `${path}/${id ?? ''}`),
+      // A change has every list of this resource read again, in the background (Zephyrex RPG,
+      // 2026-12-03: awaiting it made a create wait for every mounted list to reload, page by page;
+      // a page holding 2,400 people held a campaign start past 15 minutes). A list that fails to
+      // reload keeps its error on its own hook.
+      let last: Promise<void> = Promise.resolve();
+      const refresh = (): void => {
+        last = mutate((key) => typeof key === 'string' && (key === path || key.startsWith(`${path}?`))).then(
+          () => undefined,
+          () => undefined,
         );
       };
       return {
         async create(fields) {
           const saved = one(schema, singular, await client.post(path, jsonBody({ [singular]: fields })));
-          await refresh(saved.id);
+          await mutate(`${path}/${saved.id}`, saved, { revalidate: false });
+          refresh();
           return saved;
         },
         async update(seen, changes) {
@@ -439,13 +451,16 @@ export function resource<T extends Versioned, Create extends object, Extra = obj
             singular,
             await client.put(`${path}/${seen.id}`, jsonBody({ [singular]: changes }), seen),
           );
-          await refresh(saved.id);
+          await mutate(`${path}/${saved.id}`, saved, { revalidate: false });
+          refresh();
           return saved;
         },
         async remove(seen) {
           await client.delete(`${path}/${seen.id}`, seen);
-          await refresh(seen.id);
+          await mutate(`${path}/${seen.id}`, undefined, { revalidate: false });
+          refresh();
         },
+        settled: () => last,
       };
     },
   };
