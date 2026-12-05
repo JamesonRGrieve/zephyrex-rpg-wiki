@@ -4114,7 +4114,7 @@ def settle_stale_start(model_registry: Any, requester_id: str, row: Any) -> Any:
     check_stale marks it failed with why, and its half-made playthrough is deleted as the starter
     (``requester_id``), taking what was copied with it. Answers the row as it now stands."""
     from zephyrex.lib.Logging import logger
-    from zephyrex.logic.BackgroundJob import check_stale
+    from zephyrex.logic.BackgroundJob import JobError, check_stale
 
     starts = _manager(model_registry, requester_id, CampaignStartManager)
 
@@ -4125,7 +4125,7 @@ def settle_stale_start(model_registry: Any, requester_id: str, row: Any) -> Any:
             _manager(model_registry, requester_id, CampaignManager).delete(id=str(stalled.campaign_id))
         except HTTPException as error:
             if error.status_code != 404:
-                raise RuntimeError(error.detail) from error
+                raise JobError(str(error.detail)) from error
         logger.warning(f"rpg_core: start {stalled.id} had stalled; its partial copy was undone")
         return "the partial copy was undone"
 
@@ -4137,10 +4137,11 @@ def settle_stale_start(model_registry: Any, requester_id: str, row: Any) -> Any:
 def start_campaign(model_registry: Any, requester_id: str, source_campaign_id: str, name: Optional[str] = None, pregens: Optional[list[str]] = None) -> CampaignStartAccepted:
     """instantiate_campaign in the background, under the requester: answered at once with the
     start (state running), its row updated at each step (and published to the scenario's room), and
-    done with the playthrough and its id map, or failed with why (the copy undone)."""
+    done with the playthrough and its id map, or failed (the copy undone) with why when the reason is
+    meant for the starter, and otherwise with the framework's generic message and log reference."""
     import json
 
-    from zephyrex.logic.BackgroundJob import start_job
+    from zephyrex.logic.BackgroundJob import JobError, start_job
 
     # The scenario must be the requester's to read, and the pregens its setting's, before anything
     # starts (404, 422 otherwise).
@@ -4163,8 +4164,11 @@ def start_campaign(model_registry: Any, requester_id: str, source_campaign_id: s
                 progress=lambda step, done, campaign_id: job.report(step=step, done=done, campaign_id=campaign_id),
                 pregens=pregens,
             )
-        except Exception as error:  # noqa: BLE001 - the copy was undone; the row says why
-            raise RuntimeError(str(getattr(error, "detail", None) or error or type(error).__name__)) from error
+        except HTTPException as error:
+            # The copy was undone. An HTTPException's detail is written for the starter, so the row
+            # shows it (JobError, server-framework bfe71a2a); any other failure's text stays in the
+            # server log, and the row says only that the start failed, with the log's reference.
+            raise JobError(str(error.detail)) from error
         campaign_id = str(started.campaign["id"])
         job.report(step="done", done=len(START_STEPS), campaign_id=campaign_id, id_map=json.dumps(started.id_map))
         return {"campaign_id": campaign_id, "id_map": started.id_map}

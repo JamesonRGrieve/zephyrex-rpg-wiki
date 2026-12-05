@@ -1133,11 +1133,25 @@ class TestStartingWithPictures:
         monkeypatch.setattr(Scenarios, "finish", broken)
         before = {row["id"] for row in server.get("/v1/campaign", headers=_headers(person)).json()["campaigns"]}
         failed = _start(server, person, scenario["id"], "Run 2")
-        assert (failed["state"], failed["error"]) == ("failed", "the second pass failed")
+        # An unexpected failure's text stays in the server log; the row gives only a reference to it.
+        assert failed["state"] == "failed", failed
+        assert failed["error"].startswith("The job failed (reference "), failed["error"]
+        assert "second pass" not in failed["error"]
         after = {row["id"] for row in server.get("/v1/campaign", headers=_headers(person)).json()["campaigns"]}
         assert after == before
         people = [row for row in _rows(server.get("/v1/person", params={"limit": 500}, headers=_headers(person)).json()) if row["name"] == "Captain Vell"]
         assert sorted(row["campaign_id"] for row in people) == sorted([scenario["id"], first["id"]])
+
+        # A failure written for the starter (an HTTPException's detail) is the row's error as-is.
+        from fastapi import HTTPException
+
+        def refused(copying: Any) -> None:
+            raise HTTPException(status_code=422, detail="That setting is not one of yours")
+
+        monkeypatch.setattr(Scenarios, "finish", refused)
+        told = _start(server, person, scenario["id"], "Run 3")
+        assert (told["state"], told["error"]) == ("failed", "That setting is not one of yours")
+        assert {row["id"] for row in server.get("/v1/campaign", headers=_headers(person)).json()["campaigns"]} == before
 
 
 class TestStartingFast:
