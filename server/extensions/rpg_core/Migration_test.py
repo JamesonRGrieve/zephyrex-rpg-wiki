@@ -215,3 +215,28 @@ def test_reality_019_renames_the_seeded_modern_in_place_and_keeps_every_other_se
     # A user's own "modern" is theirs: Reality is made beside it.
     assert settings_after([("u1", "Modern", "modern", "someone")]) == [("new", "reality", "Reality"), ("u1", "modern", "Modern")]
     assert settings_after([]) == [("new", "reality", "Reality")]
+
+
+def test_an_empty_database_boots_with_foreign_keys_enforced(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The private instance's first boot: a database file that has never existed, no seed data, and
+    SQLite enforcing foreign keys (the framework turns them on per connection). The framework makes
+    ROOT, SYSTEM and TEMPLATE before the extensions' migrations, so 006's settings, written as
+    SYSTEM's, point at a real user, and no row anywhere breaks a reference."""
+    from zephyrex.lib.Environment import env
+
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path))
+    monkeypatch.setenv("DATABASE_NAME", "first_boot")
+    monkeypatch.setenv("SEED_DATA", "false")
+    with TestClient(create()):
+        pass
+    files = glob.glob(str(tmp_path / "first_boot*.db"))
+    assert files, f"no database file for first_boot in {tmp_path}"
+    connection = sqlite3.connect(files[0])
+    try:
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        users = {row[0] for row in connection.execute("SELECT id FROM users")}
+        assert {env("ROOT_ID"), env("SYSTEM_ID"), env("TEMPLATE_ID")} <= users
+        creators = {row[0] for row in connection.execute("SELECT DISTINCT created_by_user_id FROM settings")}
+        assert creators and creators <= users
+    finally:
+        connection.close()
