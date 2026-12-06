@@ -1465,11 +1465,23 @@ class Importer:
         """Each charted floor's `maps:` pins for map_location (Zephyrex VTT 274b8d3, scene_notes):
         x and y the chart's own 0..1 fractions as given, its kind and label, and the target resolved
         to an entity: a link by name (the note's campaign, then its setting's canon), or "SELF#L<n>"
-        this place on the floor whose chart has level n (a transit to another floor). A target that
+        this place on the floor whose chart has level n (a transit to another floor), among the
+        floors whose chart has the pin's chart's `variant:` (the vault's rule: "Each variant is its
+        own scene; SELF#L<n> resolves within the pin's own variant"; Zephyrex VTT, 2026-12-06, The
+        Split Antler's destroyed and intact inns both have levels -1, 0 and 1), the whole note when
+        its chart has none. A target that
         doesn't resolve leaves the pin without an entity and is reported unresolved; a pin without a
         number x and y is unread. A floor's list replaces its imported pins, an empty one clears them."""
         path = one.note.path
-        floors_at = {chart.get("level"): floor for floor, chart in sorted(charts.items(), reverse=True) if _number(chart.get("level"))}
+
+        def variant(floor: int) -> Optional[str]:
+            return _text(charts[floor].get("variant"))
+
+        levelled = sorted((floor, chart.get("level")) for floor, chart in charts.items() if _number(chart.get("level")))
+
+        def floor_at(level: int, home: int) -> Optional[int]:
+            return next((floor for floor, at in levelled if at == level and (variant(home) is None or variant(floor) == variant(home))), None)
+
         resolved: dict[str, Optional[tuple[str, str]]] = {}
         resolver: list[Callable[[str], Optional[tuple[str, str]]]] = []
 
@@ -1500,10 +1512,11 @@ class Importer:
                 self_floor = re.fullmatch(r"SELF#L(-?\d+)", target or "")
                 if self_floor:
                     level = int(self_floor.group(1))
-                    if level in floors_at:
-                        made.update(entity_type="location", entity_id=str(one.record["id"]), floor=floors_at[level])
+                    to = floor_at(level, floor)
+                    if to is not None:
+                        made.update(entity_type="location", entity_id=str(one.record["id"]), floor=to)
                     else:
-                        unresolved(f"{target} (no floor at level {level})")
+                        unresolved(f"{target} (no floor at level {level}{f' in variant {variant(floor)}' if variant(floor) else ''})")
                 elif target:
                     name = link_name(target)
                     found = resolve(name) if name else None

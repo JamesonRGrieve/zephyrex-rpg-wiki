@@ -713,6 +713,59 @@ def test_a_floors_maps_pins_go_to_its_scene(tmp_path: Path) -> None:
     ]
 
 
+def test_a_self_transit_stays_in_its_own_variant(tmp_path: Path) -> None:
+    """Zephyrex VTT and Zephyrex RPG, 2026-12-06 (imp106, The Split Antler): a note drawn in two
+    states, each `maps:` chart tagged `variant:` (destroyed, the current one, listed first; intact),
+    both with levels 0 and -1. A "SELF#L-1" pin finds level -1 among its own variant's floors (the
+    vault's rule), never the other's; a chart with no variant looks in the whole note; a variant
+    without that level leaves the pin unresolved."""
+    from vault_import.importer import Placed
+    from vault_import.notes import Note
+
+    folder = tmp_path / "Locations"
+    folder.mkdir()
+    # floor: (file, variant, level)
+    floors = [("inn.0", "destroyed", 0), ("inn.1", "destroyed", -1), ("inn-intact.0", "intact", 0), ("inn-intact.1", "intact", -1), ("annex.0", None, 0), ("loft.0", "loft", 0)]
+    for name, _variant, _level in floors:
+        (folder / f"{name}.dd2vtt").write_text("{}", encoding="utf-8")
+        (folder / f"{name}.png").write_bytes(b"art")
+
+    def chart(name: str, variant: Any, level: int) -> dict[str, Any]:
+        made = {"level": level, "image": f"{name}.png", "pins": [{"x": 0.5, "y": 0.5, "kind": "transit", "target": "SELF#L-1" if level == 0 else "SELF#L0", "label": "Stairs"}]}
+        return {**made, "variant": variant} if variant else made
+
+    meta = {
+        "entity_type": "location",
+        "map": [{"file": f"{name}.dd2vtt", "picture": f"{name}.png"} for name, _v, _l in floors],
+        # The charts in another order than the entries: they pair by image.
+        "maps": [chart(*one) for one in reversed(floors)],
+    }
+    note = Note("Locations/Inn.md", meta, "", source=folder / "Inn.md")
+    placed = Placed(note, "location", {"campaign_id": "c1", "setting_id": None}, {"id": "p1", "campaign_id": "c1"})
+
+    class Back:
+        def __init__(self) -> None:
+            self.asks: list[dict[str, Any]] = []
+
+        def extensions(self) -> set[str]:
+            return {"rpg_scene"}
+
+        def upload(self, name: str, content_type: str, content: bytes) -> dict[str, Any]:
+            return {"id": f"asset:{name}"}
+
+        def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+            self.asks.append(body["map_location"])
+            return {"created": True, "name": "x", "walls": 0}
+
+    back = Back()
+    importer = Importer(back)  # type: ignore[arg-type]
+    importer._maps([placed])
+    # destroyed 0 -> its cellar (1), and back (0); intact 0 -> its cellar (3), and back (2); the
+    # annex has no variant: the note's first level -1 (1); the loft's variant has no -1.
+    assert [ask["pins"][0]["floor"] for ask in back.asks] == [1, 0, 3, 2, 1, None]
+    assert importer.report.unresolved == {"Locations/Inn.md": ["SELF#L-1 (no floor at level -1 in variant loft)"]}
+
+
 def test_a_floor_with_a_base_sends_its_stamps_as_live_objects(tmp_path: Path) -> None:
     """Operator, 2026-12-03 (via Zephyrex VTT dbe4dfa): a map's stamps are live VTT objects with
     depth, not flattened into its picture. A `map:` entry with a level and a base sends the base
