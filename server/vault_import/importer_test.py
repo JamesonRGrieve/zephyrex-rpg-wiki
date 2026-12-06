@@ -624,6 +624,95 @@ def test_a_places_maps_become_its_scenes_a_floor_each(tmp_path: Path) -> None:
     ]
 
 
+def test_a_floors_maps_pins_go_to_its_scene(tmp_path: Path) -> None:
+    """Zephyrex VTT, 2026-12-06 (VTT 274b8d3 keeps them as scene_notes): each floor's `maps:` chart,
+    the one whose image is its `map:` entry's picture, sends its pins with the scene: x and y as
+    given, kind and label, the target resolved (a link by name; "SELF#L<n>" this place on the floor
+    whose chart has level n). An unresolved target leaves the pin without an entity and is reported;
+    a floor without a chart sends no pins (its imported pins stay)."""
+    from vault_import.importer import Placed
+    from vault_import.notes import Note
+
+    folder = tmp_path / "Locations"
+    folder.mkdir()
+    for floor in (0, 1, 2):
+        (folder / f"mine.{floor}.dd2vtt").write_text("{}", encoding="utf-8")
+    for level in ("0", "-1"):
+        (folder / f"Mine.map.interior.{level}.png").write_bytes(b"art")
+    meta = {
+        "entity_type": "location",
+        "map": [
+            {"file": "mine.0.dd2vtt", "picture": "Mine.map.interior.0.png"},
+            {"file": "mine.1.dd2vtt", "picture": "Mine.map.interior.-1.png"},
+            {"file": "mine.2.dd2vtt"},
+        ],
+        "maps": [
+            {
+                "level": -1,
+                "image": "Mine.map.interior.-1.png",
+                "pins": [
+                    {"x": 0.164, "y": 0.655, "kind": "journal", "target": "[[Skrit]]", "label": "The kobold warren"},
+                    {"x": 0.53, "y": 0.129, "kind": "transit", "target": "SELF#L0", "via": "incline", "label": "Up"},
+                    {"x": 0.6, "y": 0.8, "kind": "transit", "target": "SELF#L-2", "label": "Down"},
+                ],
+            },
+            {
+                "level": 0,
+                "image": "Mine.map.interior.0.png",
+                "pins": [
+                    {"x": 0.5, "y": 0.97, "kind": "transit", "target": "[[Tinmouth]]", "label": "Out"},
+                    {"x": 0.877, "y": 0.251, "kind": "transit", "target": "SELF#L-1", "via": "winze", "label": "Down the winze"},
+                    {"x": 0.48, "y": 0.895, "kind": "item", "target": "[[Nowhere Ore]]", "label": "A cart"},
+                    {"x": "left", "y": 0.1, "kind": "item", "target": "[[Tinmouth]]"},
+                ],
+            },
+        ],
+    }
+    note = Note("Locations/Mine.md", meta, "", source=folder / "Mine.md")
+    placed = Placed(note, "location", {"campaign_id": "c1", "setting_id": None}, {"id": "p1", "campaign_id": "c1"})
+
+    class Back:
+        def __init__(self) -> None:
+            self.asks: list[dict[str, Any]] = []
+
+        def extensions(self) -> set[str]:
+            return {"rpg_scene"}
+
+        def upload(self, name: str, content_type: str, content: bytes) -> dict[str, Any]:
+            return {"id": f"asset:{name}"}
+
+        def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+            self.asks.append(body["map_location"])
+            return {"created": True, "name": "x", "walls": 0}
+
+    back = Back()
+    importer = Importer(back)  # type: ignore[arg-type]
+    names = {"Skrit": ("person", "s1"), "Tinmouth": ("location", "t1")}
+    importer._resolver = lambda scope: names.get  # type: ignore[method-assign,assignment]
+    importer._maps([placed])
+
+    def pin(x: float, y: float, kind: str, label: str, entity: Any = (None, None), floor: Any = None) -> dict[str, Any]:
+        return {"x": x, "y": y, "kind": kind, "label": label, "entity_type": entity[0], "entity_id": entity[1], "floor": floor, "is_hidden": False}
+
+    assert [ask.get("pins") for ask in back.asks] == [
+        [pin(0.5, 0.97, "transit", "Out", ("location", "t1")), pin(0.877, 0.251, "transit", "Down the winze", ("location", "p1"), 1), pin(0.48, 0.895, "item", "A cart")],
+        [
+            pin(0.164, 0.655, "journal", "The kobold warren", ("person", "s1")),
+            pin(0.53, 0.129, "transit", "Up", ("location", "p1"), 0),
+            pin(0.6, 0.8, "transit", "Down"),
+        ],
+        None,
+    ]
+    assert "pins" not in back.asks[2]
+    assert importer.report.unresolved == {"Locations/Mine.md": ["Nowhere Ore", "SELF#L-2 (no floor at level -2)"]}
+    assert importer.report.unread == {"Locations/Mine.md": ["maps pin {'x': 'left', 'y': 0.1, 'kind': 'item', 'target': '[[Tinmouth]]'} (x and y numbers from 0 to 1)"]}
+    assert [line for _path, line in importer.report.maps] == [
+        "floor 0 mine.0.dd2vtt created (scene x, 0 walls, 3 pins)",
+        "floor 1 mine.1.dd2vtt created (scene x, 0 walls, 3 pins)",
+        "floor 2 mine.2.dd2vtt created (scene x, 0 walls)",
+    ]
+
+
 def test_a_floor_with_a_base_sends_its_stamps_as_live_objects(tmp_path: Path) -> None:
     """Operator, 2026-12-03 (via Zephyrex VTT dbe4dfa): a map's stamps are live VTT objects with
     depth, not flattened into its picture. A `map:` entry with a level and a base sends the base

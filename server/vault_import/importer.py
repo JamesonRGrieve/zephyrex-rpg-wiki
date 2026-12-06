@@ -1444,10 +1444,78 @@ class Importer:
             if not one.record.get("campaign_id"):
                 self.report.maps.append((one.note.path, "skipped (a setting's place, with no campaign to keep its scene)"))
                 continue
+            charts = self._floor_charts(one.note, entries)
+            pins = self._pins(one, charts)
             for floor, entry in enumerate(entries):
-                self._map(one, floor, entry)
+                self._map(one, floor, entry, pins.get(floor))
 
-    def _map(self, one: Placed, floor: int, entry: dict[str, Any]) -> None:
+    @staticmethod
+    def _floor_charts(note: Note, entries: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+        """Each floor's `maps:` chart: the one whose `image` is its `map:` entry's `picture`
+        (Zephyrex VTT, 2026-12-06: so in every OneShots note). A floor with no such chart has none."""
+        charts = [chart for chart in _list(note.meta.get("maps")) if isinstance(chart, dict) and _text(chart.get("image"))]
+        found: dict[int, dict[str, Any]] = {}
+        for floor, entry in enumerate(entries):
+            chart = next((chart for chart in charts if entry.get("picture") and _text(chart.get("image")) == entry["picture"]), None)
+            if chart is not None:
+                found[floor] = chart
+        return found
+
+    def _pins(self, one: Placed, charts: dict[int, dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
+        """Each charted floor's `maps:` pins for map_location (Zephyrex VTT 274b8d3, scene_notes):
+        x and y the chart's own 0..1 fractions as given, its kind and label, and the target resolved
+        to an entity: a link by name (the note's campaign, then its setting's canon), or "SELF#L<n>"
+        this place on the floor whose chart has level n (a transit to another floor). A target that
+        doesn't resolve leaves the pin without an entity and is reported unresolved; a pin without a
+        number x and y is unread. A floor's list replaces its imported pins, an empty one clears them."""
+        path = one.note.path
+        floors_at = {chart.get("level"): floor for floor, chart in sorted(charts.items(), reverse=True) if _number(chart.get("level"))}
+        resolved: dict[str, Optional[tuple[str, str]]] = {}
+        resolver: list[Callable[[str], Optional[tuple[str, str]]]] = []
+
+        def resolve(name: str) -> Optional[tuple[str, str]]:
+            if name not in resolved:
+                if not resolver:
+                    resolver.append(self._resolver(one.scope))
+                resolved[name] = resolver[0](name)
+            return resolved[name]
+
+        def unresolved(name: str) -> None:
+            names = self.report.unresolved.setdefault(path, [])
+            if name not in names:
+                names.append(name)
+
+        out: dict[int, list[dict[str, Any]]] = {}
+        for floor, chart in charts.items():
+            pins: list[dict[str, Any]] = []
+            for pin in _list(chart.get("pins")):
+                if not isinstance(pin, dict) or not (_number(pin.get("x")) and _number(pin.get("y"))):
+                    self.report.unread.setdefault(path, []).append(f"maps pin {pin!r} (x and y numbers from 0 to 1)")
+                    continue
+                made: dict[str, Any] = {
+                    "x": pin["x"], "y": pin["y"], "kind": _text(pin.get("kind")), "label": _text(pin.get("label")),
+                    "entity_type": None, "entity_id": None, "floor": None, "is_hidden": False,
+                }
+                target = _text(pin.get("target"))
+                self_floor = re.fullmatch(r"SELF#L(-?\d+)", target or "")
+                if self_floor:
+                    level = int(self_floor.group(1))
+                    if level in floors_at:
+                        made.update(entity_type="location", entity_id=str(one.record["id"]), floor=floors_at[level])
+                    else:
+                        unresolved(f"{target} (no floor at level {level})")
+                elif target:
+                    name = link_name(target)
+                    found = resolve(name) if name else None
+                    if found is not None:
+                        made.update(entity_type=found[0], entity_id=found[1])
+                    elif name:
+                        unresolved(name)
+                pins.append(made)
+            out[floor] = pins
+        return out
+
+    def _map(self, one: Placed, floor: int, entry: dict[str, Any], pins: Optional[list[dict[str, Any]]] = None) -> None:
         where = f"floor {floor} {entry['file']}"
         assert one.note.source is not None
         path = one.note.source.parent / str(entry["file"])
@@ -1458,10 +1526,13 @@ class Importer:
         if suffix not in MAP_FILES and suffix not in MAP_PICTURES:
             self.report.maps.append((one.note.path, f"{where} skipped (not a .dd2vtt, .uvtt or picture)"))
             return
+        pinned = "" if pins is None else f", {len(pins)} pins"
         if self.dry_run or str(one.record["id"]).startswith("(new"):
-            self.report.maps.append((one.note.path, f"{where} would be made"))
+            self.report.maps.append((one.note.path, f"{where} would be made{pinned}"))
             return
         ask: dict[str, Any] = {"location_id": str(one.record["id"]), "floor": floor}
+        if pins is not None:
+            ask["pins"] = pins
         if entry.get("name"):
             ask["name"] = entry["name"]
         if isinstance(entry.get("grid"), (int, float)) and not isinstance(entry.get("grid"), bool) and entry["grid"] > 0:
@@ -1530,7 +1601,7 @@ class Importer:
             self.report.maps.append((one.note.path, f"{where} refused ({error.detail})"))
             return
         stamped = f", {made.get('stamps', len(ask['stamps']))} stamps" if "stamps" in ask else ""
-        self.report.maps.append((one.note.path, f"{where} {'created' if made.get('created') else 'updated'} (scene {made.get('name')}, {made.get('walls', 0)} walls{stamped}{missing})"))
+        self.report.maps.append((one.note.path, f"{where} {'created' if made.get('created') else 'updated'} (scene {made.get('name')}, {made.get('walls', 0)} walls{stamped}{pinned}{missing})"))
 
     def _stamps(self, one: Placed, entry: dict[str, Any], path: Path, uvtt: Any) -> tuple[Optional[list[dict[str, Any]]], str]:
         """The floor's stamps for map_location (Zephyrex VTT dbe4dfa), or none and why: the
