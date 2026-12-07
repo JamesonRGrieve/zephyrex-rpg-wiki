@@ -80,7 +80,7 @@ READ = {
     "race", "faction", "location", "relations", "parent_location", "parent", "parent_hook", "depends_on",
     "initial_build", "canonical_sheet", "stat_block",
     "holder", "quantity", "session_number", "session_date", "maps", "keywords", "voice", "provenance", "source", "image", "picture", "system", "editions", "starting_level", "starting_level_max", "map", "map_grid", "description",
-    "unnamed_as", "known", "invariants", "carries", "start_location", "loot", "owner",
+    "unnamed_as", "known", "invariants", "carries", "start_location", "loot", "owner", "base_item",
     *PROPERTIES,
     *(one for fields in KIND_FIELDS.values() for one in fields),
 }
@@ -893,6 +893,10 @@ class Importer:
             # it, then play moves them): start_location:, else location:. The vault keeps location:
             # as where they are now, its own truth (Vault Author, 2026-11-28).
             fields["location_id"] = ref("start_location" if link_name(meta.get("start_location")) else "location", "location")
+        elif kind == "item" and (meta.get("base_item") is not None or placed.record.get("base_item_id")):
+            # The plain item a named one is (Zephyrex VTT, 2026-12-07: `base_item: "[[Morningstar]]"`
+            # on Grull's Morningstar, so combat finds its pack weapon); gone from the note, cleared.
+            fields["base_item_id"] = ref("base_item", "item")
         elif kind == "journal":
             if meta.get("session_number") is not None:
                 fields["session_number"] = int(meta["session_number"])
@@ -1509,7 +1513,9 @@ class Importer:
                     continue
                 made: dict[str, Any] = {
                     "x": pin["x"], "y": pin["y"], "kind": _text(pin.get("kind")), "label": _text(pin.get("label")),
-                    "entity_type": None, "entity_id": None, "floor": None, "is_hidden": False,
+                    "entity_type": None, "entity_id": None, "floor": None,
+                    # GM-only (Zephyrex VTT, 2026-12-07: the vault's `hidden: true`; VTT 274b8d3 makes it a GM-only scene note).
+                    "is_hidden": pin.get("hidden") is True,
                 }
                 target = _text(pin.get("target"))
                 self_floor = re.fullmatch(r"SELF#L(-?\d+)", target or "")

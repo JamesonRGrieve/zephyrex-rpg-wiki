@@ -70,6 +70,7 @@ class ItemModel(
     weight: Optional[float] = Field(None, description="Per-unit weight")
     base_value: Optional[float] = Field(None, description="Default value per unit")
     stack_size: Optional[int] = Field(1, description="Most units per stack (1 = doesn't stack)")
+    base_item_id: Optional[str] = Field(None, description="FK → items.id; the plain item it is one of (Grull's Morningstar: a Morningstar), for rules that know only the plain one")
     table_comment: ClassVar[str] = "A kind of thing (the catalogue). ItemInstance is one of them in the world."
 
     class Create(BaseModel):
@@ -80,6 +81,7 @@ class ItemModel(
         weight: Optional[float] = None
         base_value: Optional[float] = None
         stack_size: Optional[int] = None
+        base_item_id: Optional[str] = None
 
         _name = field_validator("name")(checked_name)
         _kind = field_validator("kind")(_item_kind)
@@ -98,6 +100,7 @@ class ItemModel(
         weight: Optional[float] = None
         base_value: Optional[float] = None
         stack_size: Optional[int] = None
+        base_item_id: Optional[str] = None
 
         _name = field_validator("name")(checked_name)
         _kind = field_validator("kind")(_item_kind)

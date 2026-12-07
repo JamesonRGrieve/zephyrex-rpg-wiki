@@ -2436,6 +2436,13 @@ class TestItemsInPlay:
         assert [(one["name"], one["quantity"]) for one in here] == [("Potion of Healing", 3)]
         assert [one["name"] for one in call("items_at", hall["id"], True)["items"]] == ["Potion of Healing", "Sword"]
         assert [(one["item_instance_id"], one["quantity"]) for one in call("items_carried", [wren["id"]])["items"][wren["id"]]] == [(kit["id"], 2)]
+        # A named item says its plain one (Zephyrex VTT, 2026-12-07: combat matches pack weapons by it).
+        grulls = _create(server, person, "item", name="Grull's Morningstar", kind="weapon", base_item_id=sword["id"])
+        named = _create(server, person, "item_instance", item_id=grulls["id"], owner_person_id=wren["id"])
+        carried = {one["item_instance_id"]: one for one in call("items_carried", [wren["id"]])["items"][wren["id"]]}
+        assert (carried[named["id"]]["name"], carried[named["id"]]["base_name"]) == ("Grull's Morningstar", "Sword")
+        assert carried[kit["id"]]["base_name"] is None
+        _delete(server, person, "item_instance", named["id"])
 
         # Take two of three: the stack splits.
         taken = call("take_item", tam["id"], potions["id"], 2)

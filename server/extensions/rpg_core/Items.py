@@ -38,6 +38,7 @@ class ItemHere(PlainModel):
     owner_faction_id: Optional[str] = Field(None, description="The owning organisation, when one owns it")
     owner_name: Optional[str] = Field(None, description="The owner's name (the person's or the faction's), as the requester sees it")
     held_by: Optional[dict[str, str]] = Field(None, description="{type, id} of the record carrying it, if any")
+    base_name: Optional[str] = Field(None, description="The plain item's name when it is a named one (Grull's Morningstar: Morningstar), for rules that know only the plain one")
 
 
 class ItemsAt(PlainModel):
@@ -175,11 +176,13 @@ def _stackable(items: Any, item_id: Optional[str]) -> bool:
 
 
 def _shown(instance: Any, items: Any, holding: Optional[Any], owners: Owners) -> ItemHere:
-    name, kind = "", None
+    name, kind, base_name = "", None, None
     if instance.item_id:
         try:
             item = _one(items, instance.item_id)
             name, kind = str(item.name or ""), item.kind
+            if getattr(item, "base_item_id", None):
+                base_name = str(_one(items, item.base_item_id).name or "") or None
         except HTTPException:
             pass
     held = {"type": str(holding.target_entity_type), "id": str(holding.target_entity_id)} if holding is not None else None
@@ -194,6 +197,7 @@ def _shown(instance: Any, items: Any, holding: Optional[Any], owners: Owners) ->
         owner_faction_id=getattr(instance, "owner_faction_id", None),
         owner_name=owners.name(instance),
         held_by=held,
+        base_name=base_name,
     )
 
 

@@ -237,6 +237,35 @@ def test_a_dry_run_reports_the_links_the_real_run_does(server: TestClient, tmp_p
     assert dry.unresolved == real.unresolved and dry.unread == real.unread, (dry.unresolved, dry.unread, real.unread)
 
 
+def test_a_named_items_base_item_is_its_plain_one(server: TestClient, tmp_path: Path) -> None:
+    """Zephyrex VTT, 2026-12-07: `base_item: "[[Morningstar]]"` on Grull's Morningstar names the plain
+    item it is, so combat finds its pack weapon; a base that is no item is reported unresolved."""
+    notes = {
+        "Items/Morningstar.md": "---\nentity_type: item\ncampaign: Ash Run\n---\nSpiked.\n",
+        "Items/Grull's Morningstar.md": '---\nentity_type: item\ncampaign: Ash Run\nbase_item: "[[Morningstar]]"\n---\nGrull\'s.\n',
+        "Items/Odd Spoon.md": '---\nentity_type: item\ncampaign: Ash Run\nbase_item: "[[Ladle]]"\n---\nA spoon.\n',
+        # The SRD's plain weapons are the setting's canon, no note of the vault's.
+        "Items/Vey's Knife.md": '---\nentity_type: item\ncampaign: Ash Run\nbase_item: "[[Dagger]]"\n---\nA knife.\n',
+    }
+    for path, text in notes.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    user = create_user(server)
+    api = Api(server, {"Authorization": f"Bearer {user.jwt}"})
+    api.fantasy = setting_of(api, "fixture-fantasy")  # type: ignore[attr-defined]
+    api.grimdark = setting_of(api, "fixture-grimdark")  # type: ignore[attr-defined]
+    [setting] = [row for row in api.list("setting") if row["slug"] == api.fantasy]
+    dagger = api.create("item", name="Dagger", kind="weapon", setting_id=setting["id"])
+    report = Importer(api, setting_slug=api.fantasy).run(read_vault(tmp_path))
+    assert report.refused == [] and not any("base_item" in field for fields in report.unread.values() for field in fields), (report.refused, report.unread)
+    [campaign] = [row for row in api.list("campaign") if row["name"] == "Ash Run"]
+    items = {row["name"]: row for row in api.list("item", campaign_id=campaign["id"])}
+    assert items["Grull's Morningstar"]["base_item_id"] == items["Morningstar"]["id"]
+    assert items["Vey's Knife"]["base_item_id"] == dagger["id"]
+    assert items["Odd Spoon"].get("base_item_id") is None and items["Morningstar"].get("base_item_id") is None
+    assert report.unresolved == {"Items/Odd Spoon.md": ["Ladle"]}, report.unresolved
+
+
 def test_a_one_shot_creatures_stat_block_is_a_private_list_of_srd_names(server: TestClient, tmp_path: Path) -> None:
     """Vault Author, 2026-11-30: `stat_block:` names a one-shot creature's SRD 5.2.1 stat block(s)
     for the VTT's sheet; one name or a list, kept as a JSON list."""
@@ -653,7 +682,7 @@ def test_a_floors_maps_pins_go_to_its_scene(tmp_path: Path) -> None:
                 "pins": [
                     {"x": 0.164, "y": 0.655, "kind": "journal", "target": "[[Skrit]]", "label": "The kobold warren"},
                     {"x": 0.53, "y": 0.129, "kind": "transit", "target": "SELF#L0", "via": "incline", "label": "Up"},
-                    {"x": 0.6, "y": 0.8, "kind": "transit", "target": "SELF#L-2", "label": "Down"},
+                    {"x": 0.6, "y": 0.8, "kind": "transit", "target": "SELF#L-2", "label": "Down", "hidden": True},
                 ],
             },
             {
@@ -691,15 +720,16 @@ def test_a_floors_maps_pins_go_to_its_scene(tmp_path: Path) -> None:
     importer._resolver = lambda scope: names.get  # type: ignore[method-assign,assignment]
     importer._maps([placed])
 
-    def pin(x: float, y: float, kind: str, label: str, entity: Any = (None, None), floor: Any = None) -> dict[str, Any]:
-        return {"x": x, "y": y, "kind": kind, "label": label, "entity_type": entity[0], "entity_id": entity[1], "floor": floor, "is_hidden": False}
+    def pin(x: float, y: float, kind: str, label: str, entity: Any = (None, None), floor: Any = None, hidden: bool = False) -> dict[str, Any]:
+        return {"x": x, "y": y, "kind": kind, "label": label, "entity_type": entity[0], "entity_id": entity[1], "floor": floor, "is_hidden": hidden}
 
     assert [ask.get("pins") for ask in back.asks] == [
         [pin(0.5, 0.97, "transit", "Out", ("location", "t1")), pin(0.877, 0.251, "transit", "Down the winze", ("location", "p1"), 1), pin(0.48, 0.895, "item", "A cart")],
         [
             pin(0.164, 0.655, "journal", "The kobold warren", ("person", "s1")),
             pin(0.53, 0.129, "transit", "Up", ("location", "p1"), 0),
-            pin(0.6, 0.8, "transit", "Down"),
+            # `hidden: true` is GM-only (Zephyrex VTT, 2026-12-07).
+            pin(0.6, 0.8, "transit", "Down", hidden=True),
         ],
         None,
     ]
