@@ -1015,9 +1015,16 @@ def _start_with(server: TestClient, user: Any, scenario_id: str, pregens: list[s
 
 def _started(server: TestClient, user: Any, start: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
     """A done start's playthrough and id map."""
+    from zephyrex.extensions.rpg_core.BLL_RPGCore import START_STEPS  # type: ignore[import-not-found]
+
     assert start["state"] == "done", start
     # The framework job's result says the same as the start's own fields (server-framework fb98c3b).
+    took = start["result"].pop("took")
     assert start["result"] == {"campaign_id": start["campaign_id"], "id_map": json.loads(start["id_map"])}, start
+    # What the start spent where (Zephyrex RPG, 2026-12-07): seconds per step and in all, this
+    # process, and how many starts it was running at the begin (this one included).
+    assert took["seconds"] >= 0 and isinstance(took["process"], int) and took["starts_running_at_begin"] >= 1, took
+    assert set(took["steps"]) <= set(START_STEPS) | {name for name in took["steps"] if name.startswith("after: ")} and "finishing" in took["steps"], took
     campaign = server.get(f"/v1/campaign/{start['campaign_id']}", headers=_headers(user)).json()["campaign"]
     return campaign, json.loads(start["id_map"])
 
@@ -2094,6 +2101,9 @@ class TestInstantiateHooks:
             # The broken hook is logged; the start still ends done, and the other hook ran once.
             assert start["state"] == "done", start
             assert len(seen) == 1 and seen[0][0] == scenario["id"] and seen[0][1] == start["campaign_id"] and seen[0][2] >= 1
+            # Each hook's own seconds are in the start's result, the failed one's too.
+            hooks = [name for name in start["result"]["took"]["steps"] if name.startswith("after: ")]
+            assert any(name.endswith("copy_frame") for name in hooks) and any(name.endswith("broken") for name in hooks), hooks
         finally:
             AFTER_INSTANTIATE[:] = held
 

@@ -21,6 +21,9 @@ Each ``*_id`` names its model, so the framework gives it a real foreign key.
 
 import contextvars
 import json
+import os
+import threading
+import time
 from datetime import datetime
 from typing import Any, Callable, ClassVar, Optional, Type
 
@@ -3704,13 +3707,15 @@ def instantiate_campaign(
     name: Optional[str] = None,
     progress: Optional[Any] = None,
     pregens: Optional[list[str]] = None,
+    timings: Optional[dict[str, float]] = None,
 ) -> CampaignStarted:
     """A playthrough of a scenario: a new campaign (its scenario_id the source's, its provenance the
     source's) with the requester's own copy of every record the scenario holds and every link
     between them, references turned to the copies (Scenarios.py). The setting's canon stays shared;
     templates stay with the scenario. ``pregens``, the setting's pregenerated characters the party
     picked, are copied in too (the setting's own stay untouched). Returns the campaign and the id
-    map, source → copy."""
+    map, source → copy. ``timings``, when given, gets each after-instantiate hook's seconds
+    ("after: <hook>")."""
     from zephyrex.extensions.rpg_core.Scenarios import Copying, undo  # type: ignore[import-not-found]
 
     campaigns = _manager(model_registry, requester_id, CampaignManager)
@@ -3727,7 +3732,7 @@ def instantiate_campaign(
         raise
     finally:
         _INVARIANTS_UNMASKED.reset(unmasked)
-    _after_instantiate(model_registry, requester_id, str(source.id), str(made.id), dict(copying.id_map))
+    _after_instantiate(model_registry, requester_id, str(source.id), str(made.id), dict(copying.id_map), timings)
     return CampaignStarted(campaign=_manager(model_registry, requester_id, CampaignManager).get(id=str(made.id)).model_dump(mode="json"), id_map=copying.id_map)
 
 
@@ -3959,14 +3964,19 @@ def register_instantiate_hook(hook: Callable[[Any, str, str, str, dict[str, str]
     return True
 
 
-def _after_instantiate(model_registry: Any, requester_id: str, source_campaign_id: str, new_campaign_id: str, id_map: dict[str, str]) -> None:
+def _after_instantiate(model_registry: Any, requester_id: str, source_campaign_id: str, new_campaign_id: str, id_map: dict[str, str], timings: Optional[dict[str, float]] = None) -> None:
     from zephyrex.lib.Logging import logger
 
     for callback in list(AFTER_INSTANTIATE):
+        began = time.monotonic()
         try:
             callback(model_registry, requester_id, source_campaign_id, new_campaign_id, id_map)
         except Exception as error:  # noqa: BLE001 - another extension's failure never undoes the start
             logger.warning(f"rpg_core: an after-instantiate callback ({getattr(callback, '__qualname__', callback)}) failed for {new_campaign_id}: {error}")
+        finally:
+            if timings is not None:
+                label = f"after: {_hook_key(callback)[0]}.{_hook_key(callback)[1]}"
+                timings[label] = round(timings.get(label, 0.0) + time.monotonic() - began, 3)
 
 
 PREGEN_TAG = "pregen"
@@ -4105,6 +4115,9 @@ START_IN_BACKGROUND = True
 # START_STALE_SECONDS has lost its worker (Zephyrex RPG, 2026-12-03: nine starts at once starved two
 # workers past their health check; the supervisor killed them, and a start stayed "running").
 START_HEARTBEAT_SECONDS = 20
+# How many starts this process is running (each start's result says how many were at its begin).
+_STARTS_RUNNING = [0]
+_STARTS_RUNNING_LOCK = threading.Lock()
 START_STALE_SECONDS = 180
 
 
@@ -4141,6 +4154,7 @@ def start_campaign(model_registry: Any, requester_id: str, source_campaign_id: s
     meant for the starter, and otherwise with the framework's generic message and log reference."""
     import json
 
+    from zephyrex.lib.Logging import logger
     from zephyrex.logic.BackgroundJob import JobError, start_job
 
     # The scenario must be the requester's to read, and the pregens its setting's, before anything
@@ -4155,15 +4169,33 @@ def start_campaign(model_registry: Any, requester_id: str, source_campaign_id: s
         _manager(model_registry, requester_id, CampaignStartManager).update(id=start_id, **fields)
 
     def work(job: Any) -> dict[str, Any]:
+        # What the start spent where (Zephyrex RPG, 2026-12-07: eight starts at once on dev took up
+        # to 16 minutes, and the deploy user can't read the journal): each step's seconds, each
+        # after-instantiate hook's, and how many starts this process was running when it began.
+        timings: dict[str, float] = {}
+        clock: dict[str, Any] = {"step": None, "at": time.monotonic()}
+
+        def lap(step: Optional[str]) -> None:
+            now = time.monotonic()
+            if clock["step"] is not None:
+                timings[clock["step"]] = round(timings.get(clock["step"], 0.0) + now - clock["at"], 3)
+            clock["step"], clock["at"] = step, now
+
+        def progress(step: str, done: int, campaign_id: str) -> None:
+            lap(step)
+            job.report(step=step, done=done, campaign_id=campaign_id)
+
+        with _STARTS_RUNNING_LOCK:
+            _STARTS_RUNNING[0] += 1
+            running = _STARTS_RUNNING[0]
+        began = time.monotonic()
         try:
-            started = instantiate_campaign(
-                model_registry,
-                requester_id,
-                source_campaign_id,
-                name,
-                progress=lambda step, done, campaign_id: job.report(step=step, done=done, campaign_id=campaign_id),
-                pregens=pregens,
-            )
+            try:
+                started = instantiate_campaign(model_registry, requester_id, source_campaign_id, name, progress=progress, pregens=pregens, timings=timings)
+            finally:
+                lap(None)
+                with _STARTS_RUNNING_LOCK:
+                    _STARTS_RUNNING[0] -= 1
         except HTTPException as error:
             # The copy was undone. An HTTPException's detail is written for the starter, so the row
             # shows it (JobError, server-framework bfe71a2a); any other failure's text stays in the
@@ -4171,7 +4203,11 @@ def start_campaign(model_registry: Any, requester_id: str, source_campaign_id: s
             raise JobError(str(error.detail)) from error
         campaign_id = str(started.campaign["id"])
         job.report(step="done", done=len(START_STEPS), campaign_id=campaign_id, id_map=json.dumps(started.id_map))
-        return {"campaign_id": campaign_id, "id_map": started.id_map}
+        # "finishing" holds the second pass and the after-instantiate hooks; each hook's own seconds
+        # are its "after: …" entry.
+        took = {"seconds": round(time.monotonic() - began, 3), "process": os.getpid(), "starts_running_at_begin": running, "steps": timings}
+        logger.info(f"rpg_core: start {start_id} took {took}")
+        return {"campaign_id": campaign_id, "id_map": started.id_map, "took": took}
 
     # The framework's background job (server-framework fb98c3b): the work on a thread under the
     # request's context with its deadline cleared, a heartbeat, done or failed on the row.
