@@ -1452,11 +1452,14 @@ class Importer:
     @staticmethod
     def _floor_charts(note: Note, entries: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
         """Each floor's `maps:` chart: the one whose `image` is its `map:` entry's `picture`
-        (Zephyrex VTT, 2026-12-06: so in every OneShots note). A floor with no such chart has none."""
+        (Zephyrex VTT, 2026-12-06: so in every OneShots note), or for a plain-picture floor its
+        `file`, the file being the picture (Zephyrex RPG, imp107: Brindlemarsh Town Hall). A floor
+        with no such chart has none."""
         charts = [chart for chart in _list(note.meta.get("maps")) if isinstance(chart, dict) and _text(chart.get("image"))]
         found: dict[int, dict[str, Any]] = {}
         for floor, entry in enumerate(entries):
-            chart = next((chart for chart in charts if entry.get("picture") and _text(chart.get("image")) == entry["picture"]), None)
+            image = entry.get("picture") or entry.get("file")
+            chart = next((chart for chart in charts if image and _text(chart.get("image")) == image), None)
             if chart is not None:
                 found[floor] = chart
         return found

@@ -713,6 +713,36 @@ def test_a_floors_maps_pins_go_to_its_scene(tmp_path: Path) -> None:
     ]
 
 
+def test_a_plain_picture_floors_chart_is_its_files(tmp_path: Path) -> None:
+    """Zephyrex RPG, imp107: a plain-picture floor has no `picture:` (the file is the picture), so
+    its `maps:` chart is the one whose image is its `file`; its pins go, SELF#L<n> included."""
+    from vault_import.importer import Placed
+    from vault_import.notes import Note
+
+    meta = {
+        "entity_type": "location",
+        "map": [
+            {"file": "Hall.map.interior.0.webp", "name": "Ground"},
+            {"file": "Hall.map.interior.1.webp", "name": "Upper"},
+            {"file": "hall.2.dd2vtt"},
+        ],
+        "maps": [
+            {"level": 1, "image": "Hall.map.interior.1.webp", "pins": [{"x": 0.2, "y": 0.3, "kind": "transit", "target": "SELF#L0", "label": "Down"}]},
+            {"level": 0, "image": "Hall.map.interior.0.webp", "pins": [{"x": 0.5, "y": 0.9, "kind": "transit", "target": "SELF#L1", "label": "Up"}]},
+        ],
+    }
+    note = Note("Locations/Hall.md", meta, "", source=tmp_path / "Hall.md")
+    entries = [dict(entry) for entry in meta["map"]]  # type: ignore[union-attr]
+    charts = Importer._floor_charts(note, entries)
+    assert {floor: chart["level"] for floor, chart in charts.items()} == {0: 0, 1: 1}
+    placed = Placed(note, "location", {"campaign_id": "c1", "setting_id": None}, {"id": "h1", "campaign_id": "c1"})
+    pins = Importer(object())._pins(placed, charts)  # type: ignore[arg-type]
+    assert {floor: [(pin["label"], pin["entity_id"], pin["floor"]) for pin in floor_pins] for floor, floor_pins in pins.items()} == {
+        0: [("Up", "h1", 1)],
+        1: [("Down", "h1", 0)],
+    }
+
+
 def test_a_self_transit_stays_in_its_own_variant(tmp_path: Path) -> None:
     """Zephyrex VTT and Zephyrex RPG, 2026-12-06 (imp106, The Split Antler): a note drawn in two
     states, each `maps:` chart tagged `variant:` (destroyed, the current one, listed first; intact),
