@@ -30,7 +30,7 @@ from typing import Any, Callable, ClassVar, Optional, Type
 from fastapi import HTTPException
 from pydantic import BaseModel as PlainModel
 from pydantic import Field, PrivateAttr, field_validator, model_validator
-from zephyrex.extensions.genealogy.BLL_Genealogy import PersonManager, PersonModel
+from zephyrex.extensions.genealogy.BLL_Genealogy import PersonManager, PersonModel, RelationshipModel
 from zephyrex.lib.Rooms import room_of
 from zephyrex.extensions.wiki_shared.Contract import PERSON_KINDS  # type: ignore[import-not-found]
 from zephyrex.extensions.wiki_shared.Records import (  # type: ignore[import-not-found]
@@ -61,22 +61,30 @@ from zephyrex.extensions.wiki_shared.Report import report_entry  # type: ignore[
 from zephyrex.extensions.wiki_shared.Summary import summary  # type: ignore[import-not-found]
 from zephyrex.extensions.world_inventory.BLL_WorldInventory import (  # type: ignore[import-not-found]
     EntityInventoryManager,
+    EntityInventoryModel,
     ItemInstanceManager,
     ItemInstanceModel,
     ItemManager,
     ItemModel,
 )
 from zephyrex.extensions.world_narrative.BLL_WorldNarrative import (  # type: ignore[import-not-found]
+    DispositionModel,
+    FactionHookModel,
     HookDependencyManager,
+    HookDependencyModel,
     HookManager,
     HookModel,
     JournalManager,
     JournalModel,
+    PersonHookModel,
+    RelationInfluenceModel,
     requirement_of,
 )
 from zephyrex.extensions.wiki_shared.Requirements import hook_state  # type: ignore[import-not-found]
 from zephyrex.extensions.world_taxonomy.BLL_WorldTaxonomy import (  # type: ignore[import-not-found]
+    EntityStatusModel,
     EntityTaxonManager,
+    EntityTaxonModel,
     StatusManager,
     StatusModel,
     TaxonManager,
@@ -191,10 +199,10 @@ class SettingManager(AbstractBLLManager, RouterMixin):
 
 
 def _slug_taken(manager: Any, slug: str) -> bool:
-    """Any setting holds the slug, anyone's and deleted ones too (ROOT sees them all), as the unique
-    index counts them."""
+    """Any setting holds the slug, anyone's and deleted ones too (ROOT, with the tombstones), as the
+    unique index counts them."""
     root = SettingManager(requester_id=env("ROOT_ID"), model_registry=manager.model_registry)
-    return bool(root.list(slug=slug))
+    return bool(root.list(slug=slug, include_deleted=True))
 
 
 def _slug_fixed(context: HookContext) -> None:
@@ -3876,10 +3884,9 @@ def remove_orphaned_records(model_registry: Any, requester_id: str, dry_run: boo
     if not named:
         return RecordsRemoved(campaigns=[], removed={})
     # Gone: one of the requester's own campaigns they can no longer see (an owner always sees their
-    # own live campaign), or one not there at all. Another's campaign is left alone. (ROOT's rows
-    # don't say whether they're deleted.)
+    # own live campaign), or one not there at all. Another's campaign, deleted or not, is left alone.
     root = CampaignManager(requester_id=env("ROOT_ID"), model_registry=model_registry)
-    others = {str(row.id) for row in root.list(filters=[FieldComparison(root.Model, "id", "in", sorted(named))]) or [] if str(getattr(row, "created_by_user_id", "") or "") != str(requester_id)}
+    others = {str(row.id) for row in root.list(filters=[FieldComparison(root.Model, "id", "in", sorted(named))], include_deleted=True) or [] if str(getattr(row, "created_by_user_id", "") or "") != str(requester_id)}
     # dry_run: what would go, counted, nothing deleted.
     return remove_campaign_records(model_registry, requester_id, sorted(named - others), dry_run=dry_run)
 
@@ -4333,3 +4340,39 @@ def _attach_card_person() -> None:
 
 
 _attach_card_person()
+
+
+# What SYSTEM writes in the world tables is shared content (server-framework 2bbeafdf, ca701ab2:
+# a SYSTEM row is every user's to view only on a model that sets shared_when_system): the seeded
+# settings and play styles, and what a system-level vault_import writes (the SRD's canon, scenarios
+# and pregens; operator, 2026-11-25: "what it makes every account reads, and only the server
+# changes"). Opted in here, where canon is defined, so the world_* extensions stay campaign-free.
+# Internal rows SYSTEM writes and reads itself (world keys, lore chunks, party sightings) stay
+# unshared; a campaign overlay inherits access from its campaign.
+SHARED_WHEN_SYSTEM: tuple[type, ...] = (
+    SettingModel,
+    CampaignModel,
+    PersonModel,
+    RelationshipModel,
+    PersonMoveModel,
+    KnownFactModel,
+    LocationModel,
+    FactionModel,
+    ItemModel,
+    ItemInstanceModel,
+    EntityInventoryModel,
+    JournalModel,
+    HookModel,
+    HookDependencyModel,
+    PersonHookModel,
+    FactionHookModel,
+    DispositionModel,
+    RelationInfluenceModel,
+    TaxonModel,
+    EntityTaxonModel,
+    StatusModel,
+    EntityStatusModel,
+    PropertyKitModel,
+)
+for _shared in SHARED_WHEN_SYSTEM:
+    setattr(_shared, "shared_when_system", True)  # noqa: B010 - a ClassVar the models never declared

@@ -602,6 +602,16 @@ class TestSettings:
         kept = _put(server, person, "setting", realm, slug="slug-realm", name="Realm Renamed")
         assert kept.status_code == 200, kept.text
         assert kept.json()["setting"]["slug"] == "slug-realm"
+        # A deleted setting's slug stays taken, as the unique index counts it (ROOT's reads skip
+        # tombstones since server-framework ca701ab2, so the check asks for them).
+        gone = _create(server, person, "setting", name="Gone Realm", slug="slug-gone")
+        assert _delete(server, person, "setting", gone["id"]).status_code in (200, 204)
+        again = server.post("/v1/setting", json={"setting": {"name": "Gone Again", "slug": "slug-gone"}}, headers=_headers(other))
+        assert again.status_code == 409, again.text
+        named = _create(server, other, "setting", name="Gone Realm")
+        assert named["slug"] == "gone-realm"
+        renamed = _create(server, other, "setting", name="Slug Gone")
+        assert renamed["slug"] == "slug-gone-2"
 
     def test_the_seeded_settings_are_everyones_and_only_the_systems_to_change(
         self, server: TestClient, person: Any, other: Any
@@ -621,6 +631,41 @@ class TestSettings:
         # The framework doesn't say a record exists to someone who may not change it.
         assert _put(server, person, "setting", forty_k, name="Mine now").status_code == 404
         assert server.delete(f"/v1/setting/{forty_k['id']}", headers=_headers(person)).status_code == 404
+
+    def test_what_system_writes_in_the_world_tables_everyone_reads_and_only_the_server_changes(
+        self, server: TestClient, person: Any, other: Any
+    ) -> None:
+        """server-framework 2bbeafdf (ca701ab2): a SYSTEM row is every user's to view only on a model
+        that sets shared_when_system. A system-level vault_import writes the SRD's canon as SYSTEM, so
+        rpg_core opts the world tables in; its internal rows (world keys, lore chunks, sightings) stay
+        SYSTEM's alone."""
+        from zephyrex.extensions.rpg_core import BLL_RPGCore  # type: ignore[import-not-found]
+        from zephyrex.lib.Environment import env
+
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        system = str(env("SYSTEM_ID"))
+
+        def shared(model: Any) -> bool:
+            return bool(getattr(model.Manager(requester_id=system, model_registry=registry).DB, "shared_when_system", False))
+
+        assert [model.__name__ for model in BLL_RPGCore.SHARED_WHEN_SYSTEM if not shared(model)] == []
+        assert [model.__name__ for model in (BLL_RPGCore.WorldKeyModel, BLL_RPGCore.LoreChunkModel, BLL_RPGCore.PartySightingModel) if shared(model)] == []
+        canon = BLL_RPGCore.SettingManager(requester_id=system, model_registry=registry).create(name="System Canon Test")
+        made = {
+            "location": BLL_RPGCore.LocationManager(requester_id=system, model_registry=registry).create(name="Waterdeep", kind="city", setting_id=str(canon.id)),
+            "item": BLL_RPGCore.ItemManager(requester_id=system, model_registry=registry).create(name="Longsword", kind="weapon", setting_id=str(canon.id)),
+            "faction": BLL_RPGCore.FactionManager(requester_id=system, model_registry=registry).create(name="Harpers", setting_id=str(canon.id)),
+            "journal": BLL_RPGCore.JournalManager(requester_id=system, model_registry=registry).create(name="The Sword Coast", setting_id=str(canon.id)),
+        }
+        for user in (person, other):
+            assert server.get(f"/v1/setting/{canon.id}", headers=_headers(user)).status_code == 200
+            for resource, row in made.items():
+                one = server.get(f"/v1/{resource}/{row.id}", headers=_headers(user))
+                assert one.status_code == 200, (resource, one.text)
+        mine = server.get(f"/v1/item/{made['item'].id}", headers=_headers(other))
+        assert server.put(
+            f"/v1/item/{made['item'].id}", json={"item": {"name": "Mine"}}, headers=_headers(other, **{"If-Match": mine.headers["ETag"]})
+        ).status_code in (403, 404)
 
     def test_rpg_ai_reads_a_settings_canon_alone_or_with_a_campaign(self, server: TestClient, person: Any) -> None:
         from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
