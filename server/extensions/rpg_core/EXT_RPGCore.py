@@ -418,7 +418,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         return {"campaign_framing": campaign_framing(model_registry, requester_id, campaign_id).model_dump(mode="json")}
 
     @classmethod
-    @ability("remove_orphaned_records")
+    @ability("remove_orphaned_records", agent_invocable=False)
     def remove_orphaned_records(cls, model_registry: Any, requester_id: str, dry_run: bool = False) -> dict[str, Any]:
         """The requester's records whose campaign was deleted before deleting took them along,
         removed with their links, properties and pictures: {campaigns, removed: {type: count}}.
@@ -492,7 +492,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         return lore_search(model_registry, requester_id, campaign_id, text, k, token_budget, kinds, tags, include_setting).model_dump(mode="json")
 
     @classmethod
-    @ability("import_book")
+    @ability("import_book", agent_invocable=False)
     def import_book(
         cls,
         model_registry: Any,
@@ -512,7 +512,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         return {"passages": import_book(model_registry, requester_id, setting_id, game_system_id, slug, title, [(int(page), blocks) for page, blocks in pages], dry_run)}
 
     @classmethod
-    @ability("rebuild_lore_chunks")
+    @ability("rebuild_lore_chunks", agent_invocable=False)
     def rebuild_lore_chunks(cls, model_registry: Any, requester_id: str) -> dict[str, Any]:
         """Cut the requester's records made before the lore index (rpg_core 017) into passages:
         {kind: records indexed}. Run once after 017; the hooks keep it current after."""
@@ -521,7 +521,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         return rebuild_lore_chunks(model_registry, requester_id)
 
     @classmethod
-    @ability("register_instantiate_hook")
+    @ability("register_instantiate_hook", agent_invocable=False)
     def register_instantiate_hook(cls, model_registry: Any, requester_id: str, hook: Any) -> dict[str, Any]:
         """A composing app's hook, called after each scenario start with (model_registry,
         requester_id, source_campaign_id, new_campaign_id, id_map) to copy its own rows (rpg-ai's
@@ -543,7 +543,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         return known_names(model_registry, requester_id, campaign_id).model_dump()
 
     @classmethod
-    @ability("register_remove_hook")
+    @ability("register_remove_hook", agent_invocable=False)
     def register_remove_hook(cls, model_registry: Any, requester_id: str, hook: Any) -> dict[str, Any]:
         """Add a hook called when a campaign's records are removed (its delete, and
         remove_orphaned_records) with (model_registry, requester_id, campaign_ids, record_ids,
@@ -555,7 +555,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         return {"registered": register_remove_hook(hook)}
 
     @classmethod
-    @ability("register_adopt_hook")
+    @ability("register_adopt_hook", agent_invocable=False)
     def register_adopt_hook(cls, model_registry: Any, requester_id: str, hook: Any) -> dict[str, Any]:
         """A composing app's hook, called after each setting is made system level (system_adopt, the
         SRD's content: operator, 2026-11-25) with (model_registry, setting_id, scenario_ids, id_map,
@@ -566,7 +566,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         return {"registered": register_adopt_hook(hook)}
 
     @classmethod
-    @ability("register_embedder")
+    @ability("register_embedder", agent_invocable=False)
     def register_embedder(cls, model_registry: Any, requester_id: str, embed: Any, model: str) -> dict[str, Any]:
         """The composing app's embedder (texts in, 768-wide vectors out; rpg-ai's "embed"-role
         endpoint, nomic-embed-text-v1.5 with no prefixes: the wiki adds "search_document: " and
@@ -585,7 +585,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         return [LoreEmbeddingService(requester_id=requester_id, model_registry=model_registry)]
 
     @classmethod
-    @ability("rebuild_world_keys")
+    @ability("rebuild_world_keys", agent_invocable=False)
     def rebuild_world_keys(cls, model_registry: Any, requester_id: str) -> dict[str, Any]:
         """Index the requester's records made before the key index existed: {kind: records indexed}.
         Run once after rpg_core 016; the hooks keep it current after."""

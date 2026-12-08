@@ -1145,7 +1145,7 @@ class TestStartingWithPictures:
         captain = _create(server, person, "person", name="Captain Vell", kind="npc", campaign_id=scenario["id"])
         bridge = _create(server, person, "location", name="Bridge", kind="room", campaign_id=scenario["id"])
         for kind, record in (("person", captain), ("location", bridge)):
-            asset = server.post("/v1/asset/upload", params={"name": f"{record['name']}.png"}, content=b"\x89PNG picture", headers={**_headers(person), "Content-Type": "image/png"})
+            asset = server.post("/v1/asset/upload", params={"name": f"{record['name']}.png"}, content=PNG, headers={**_headers(person), "Content-Type": "image/png"})
             assert asset.status_code in (200, 201), asset.text
             attached = server.post(
                 "/v1/attachment",
@@ -1216,7 +1216,7 @@ class TestStartingFast:
         import time
 
         scenario = _create(server, person, "campaign", name="Big Ship", is_scenario=True)
-        asset = server.post("/v1/asset/upload", params={"name": "face.png"}, content=b"\x89PNG face", headers={**_headers(person), "Content-Type": "image/png"}).json()["asset"]
+        asset = server.post("/v1/asset/upload", params={"name": "face.png"}, content=PNG, headers={**_headers(person), "Content-Type": "image/png"}).json()["asset"]
         crew: list[dict[str, Any]] = []
         # 120 people: more than one plural create (at most 100), so the start's creates chunk too.
         for first in (0, 60):
@@ -2892,3 +2892,16 @@ class TestPartySightings:
         assert removed.status_code in (200, 204), removed.text
         rows = BLL_RPGCore.PartySightingManager.trusted(registry)
         assert rows.list(campaign_id=scenario["id"]) == []
+
+
+def test_only_the_play_abilities_are_an_agents_to_call() -> None:
+    """server-framework f50abdb5 keeps no name list of abilities agents may not call: each says so
+    on its own @ability. The wiki's maintenance and registration abilities (imports, rebuilds,
+    clean-ups, hooks and the embedder, which take callables) are server code's alone."""
+    from zephyrex.extensions.AbstractExtensionProvider import agent_invocable
+    from zephyrex.extensions.rpg_core.EXT_RPGCore import RPGCoreExtension  # type: ignore[import-not-found]
+
+    abilities = {info["name"]: method for method in vars(RPGCoreExtension).values() if (info := getattr(getattr(method, "__func__", method), "_ability_info", None))}
+    hidden = {name for name, method in abilities.items() if not agent_invocable(getattr(method, "__func__", method))}
+    assert hidden == {"remove_orphaned_records", "import_book", "rebuild_lore_chunks", "rebuild_world_keys", "register_instantiate_hook", "register_remove_hook", "register_adopt_hook", "register_embedder"}
+    assert len(abilities) == 42
