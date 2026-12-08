@@ -829,7 +829,8 @@ def test_a_self_transit_stays_in_its_own_variant(tmp_path: Path) -> None:
 def test_a_floor_with_a_base_sends_its_stamps_as_live_objects(tmp_path: Path) -> None:
     """Operator, 2026-12-03 (via Zephyrex VTT dbe4dfa): a map's stamps are live VTT objects with
     depth, not flattened into its picture. A `map:` entry with a level and a base sends the base
-    (stamp-free) as the art and the level's stamps from the composer's features, in scene pixels."""
+    (stamp-free) as the art and the level's stamps from the composer's features, in scene pixels. A stamp Cartography hides (tileHidden: a secret way down, a trap) is sent
+    is_hidden, so VTT starts it hidden from the players (Zephyrex VTT 61f861c)."""
     from vault_import.importer import Placed
     from vault_import.notes import Note
 
@@ -846,7 +847,7 @@ def test_a_floor_with_a_base_sends_its_stamps_as_live_objects(tmp_path: Path) ->
         "width": 34,
         "features": [
             {"type": "stamp", "level": "ground", "id": "f-bar", "name": "Bar", "image": {"pack": "p", "path": "bar.webp"}, "x": 2, "y": 3.5, "w": 4, "h": 1, "rotation": 90, "mirror": True, "sort": 0},
-            {"type": "stamp", "level": None, "id": "f-door", "name": "Door", "image": door, "x": 1, "y": 1, "w": 1, "h": 0.2, "sort": 1, "states": {"shut": door, "open": {"pack": "zephyr-cartography-assets", "path": "ai/stamps/interior/door_open.webp"}}},
+            {"type": "stamp", "level": None, "id": "f-door", "name": "Door", "image": door, "x": 1, "y": 1, "w": 1, "h": 0.2, "sort": 1, "tileHidden": True, "states": {"shut": door, "open": {"pack": "zephyr-cartography-assets", "path": "ai/stamps/interior/door_open.webp"}}},
             {"type": "room", "level": "ground", "id": "f-room", "x": 0, "y": 0, "w": 10, "h": 10},
             {"type": "stamp", "level": "floor-2", "id": "f-bed", "name": "Bed", "image": {"pack": "p", "path": "bed.webp"}, "x": 5, "y": 5, "w": 2, "h": 1, "sort": 0},
             {"type": "stamp", "level": "ground", "id": "f-odd", "name": "Odd", "image": "flat.webp", "x": 1, "y": 1, "w": 1, "h": 1},
@@ -896,7 +897,7 @@ def test_a_floor_with_a_base_sends_its_stamps_as_live_objects(tmp_path: Path) ->
     ground, upstairs = back.asks[0], back.asks[1]
     assert (ground["asset_id"], ground["uvtt"]["image"]) == ("asset:lantern.0.base.png", "")
     assert ground["stamps"] == [
-        {"id": "f-bar", "name": "Bar", "pack": "p", "path": "bar.webp", "x": 200.0, "y": 350.0, "width": 400.0, "height": 100.0, "rotation": 90, "mirror": True, "sort": 0, "states": {}},
+        {"id": "f-bar", "name": "Bar", "pack": "p", "path": "bar.webp", "x": 200.0, "y": 350.0, "width": 400.0, "height": 100.0, "rotation": 90, "mirror": True, "is_hidden": False, "sort": 0, "states": {}},
         {
             "id": "f-door",
             "name": "Door",
@@ -908,6 +909,7 @@ def test_a_floor_with_a_base_sends_its_stamps_as_live_objects(tmp_path: Path) ->
             "height": 20.0,
             "rotation": 0,
             "mirror": False,
+            "is_hidden": True,
             "sort": 1,
             "states": {"shut": door, "open": {"pack": "zephyr-cartography-assets", "path": "ai/stamps/interior/door_open.webp"}},
         },

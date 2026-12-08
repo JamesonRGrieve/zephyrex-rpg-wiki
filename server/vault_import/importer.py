@@ -1676,6 +1676,8 @@ class Importer:
                     "height": box[3] * scale,
                     "rotation": feature.get("rotation") if _number(feature.get("rotation")) else 0,
                     "mirror": bool(feature.get("mirror")),
+                    # Cartography's hidden tile (a secret way down, a trap): it starts hidden from the players.
+                    "is_hidden": bool(feature.get("tileHidden")),
                     "sort": feature.get("sort") if _number(feature.get("sort")) else 0,
                     "states": {str(name): {"pack": str(one["pack"]), "path": str(one["path"])} for name, one in states.items() if isinstance(one, dict) and one.get("pack") and one.get("path")},
                 }
