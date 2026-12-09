@@ -2711,9 +2711,9 @@ class TestGiveItem:
         elsewhere = _create(server, person, "setting", name="Not Grog Realms")
         campaign = _create(server, person, "campaign", name="Grog Inn", setting_id=realm["id"])
         apart = _create(server, person, "campaign", name="Other Grog Inn", setting_id=realm["id"])
-        mug = _create(server, person, "item", name="Grogmug", kind="misc", campaign_id=campaign["id"])
+        mug = _create(server, person, "item", name="Grogmug", kind="misc", campaign_id=campaign["id"], description="A clay mug  for grog,\nchipped at the rim. It holds a pint.")
         _create(server, person, "item", name="Grogmug", kind="misc", campaign_id=apart["id"])
-        coin = _create(server, person, "item", name="Zorkmid", kind="currency", stack_size=100, setting_id=realm["id"])
+        coin = _create(server, person, "item", name="Zorkmid", kind="currency", stack_size=100, setting_id=realm["id"], description="Brass " + "and brass " * 30 + "coin.")
         _create(server, person, "item", name="Zorkmid", kind="currency", setting_id=elsewhere["id"])
         purse = _create(server, person, "item", name="Zorkmid Purse", kind="container")
         _create(server, person, "item", name="Eye of Grogvecna", kind="misc", setting_id=realm["id"])
@@ -2726,6 +2726,11 @@ class TestGiveItem:
             (coin["id"], "Zorkmid", "currency", 100),
             (purse["id"], "Zorkmid Purse", "container", 1),
         ]
+        # Zephyrex RPG, 2026-12-09: each row's description, first sentence only, one line, cut short.
+        mug_line, coin_line, purse_line = (one["summary"] for one in found)
+        assert mug_line == "A clay mug for grog, chipped at the rim."
+        assert len(coin_line) <= 160 and coin_line.startswith("Brass and brass") and coin_line.endswith("brass…")
+        assert purse_line is None
         assert [one["id"] for one in find("the grogmugs", 1)["items"]] == [mug["id"]]
         assert find("qwzx vbnmq")["items"] == []
         try:

@@ -446,6 +446,7 @@ class ItemFound(PlainModel):
     name: str
     kind: Optional[str]
     stack_size: int
+    summary: Optional[str] = Field(None, description="The first sentence of the item's description, at most SUMMARY_LETTERS characters; none when it has none")
 
 
 class ItemsFound(PlainModel):
@@ -453,6 +454,18 @@ class ItemsFound(PlainModel):
 
 
 FIND_LIMIT = 50
+SUMMARY_LETTERS = 160
+
+
+def _summary(description: Any) -> Optional[str]:
+    """An item's description as one line for a chooser (Zephyrex RPG, 2026-12-09: rpg-ai's decider
+    reads "a sling stone" as none of "Sling bullets" from the names alone): its first sentence, cut
+    to SUMMARY_LETTERS by the shared summary rule (wiki_shared/Summary.py); none when it is empty."""
+    from zephyrex.extensions.wiki_shared.LoreIndex import SENTENCE  # type: ignore[import-not-found]
+    from zephyrex.extensions.wiki_shared.Summary import summary  # type: ignore[import-not-found]
+
+    first = SENTENCE.split(" ".join(str(description or "").split()), maxsplit=1)[0]
+    return summary(first, SUMMARY_LETTERS) or None
 
 
 def find_items(model_registry: Any, requester_id: str, campaign_id: str, text: str, limit: int = 8) -> ItemsFound:
@@ -463,7 +476,8 @@ def find_items(model_registry: Any, requester_id: str, campaign_id: str, text: s
     compendium's) and items of no setting, each of no game system or the campaign's, canon another
     era holds left out. Ranked whole name first, then singular or plural, then a shared word
     (wiki_shared/ItemWords.py); then the longer name, the campaign's own before canon, and name.
-    At most ``limit`` (1 to 50)."""
+    At most ``limit`` (1 to 50). Each row carries its description's first sentence as ``summary``,
+    for the decider to tell a sling stone from sling bullets."""
     from zephyrex.extensions.rpg_core.BLL_RPGCore import KEY_BATCH, CampaignManager, WorldKeyManager, _manager, era_excluded  # type: ignore[import-not-found]
     from zephyrex.extensions.wiki_shared.ItemWords import PARTIAL_LETTERS, content_words, inflected_grams, key_tier  # type: ignore[import-not-found]
     from zephyrex.extensions.wiki_shared.WorldKeys import text_grams  # type: ignore[import-not-found]
@@ -524,7 +538,7 @@ def find_items(model_registry: Any, requester_id: str, campaign_id: str, text: s
             if system and system != system_id:
                 continue
             name = str(item.name or "")
-            found.append((best[str(item.id)], name.casefold(), ItemFound(id=str(item.id), name=name, kind=item.kind, stack_size=_quantity(item.stack_size))))
+            found.append((best[str(item.id)], name.casefold(), ItemFound(id=str(item.id), name=name, kind=item.kind, stack_size=_quantity(item.stack_size), summary=_summary(getattr(item, "description", None)))))
     found.sort(key=lambda one: (one[0], one[1], one[2].id))
     return ItemsFound(items=[one[2] for one in found[:limit]])
 
