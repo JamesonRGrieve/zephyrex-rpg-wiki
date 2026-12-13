@@ -1273,6 +1273,51 @@ class TestEnsurePerson:
         assert names == ["A Hooded Stranger", "The Barkeep"]
 
 
+class TestEnsureLocation:
+    """Operator, 2026-12-13, via Zephyrex RPG: "We need the same location creation logic as character
+    creation". A place the narrator moves the party to is found by name or alias, or made once under
+    the scene's place, GM only, made in play; the campaign's GM's to do."""
+
+    def test_found_by_name_or_alias_else_made_once_under_its_parent(self, server: TestClient, person: Any, other: Any) -> None:
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+
+        campaign = _create(server, person, "campaign", name="The Missing Merchant")
+        town = _create(server, person, "location", name="Saltmere", kind="city", campaign_id=campaign["id"])
+        house = _create(server, person, "location", name="Halloway House", campaign_id=campaign["id"], parent_id=town["id"], aliases=["The Manor"])
+        url = f"/v1/campaign/{campaign['id']}/location"
+        made = server.post(url, json={"location": {"name": "The Copper Kettle", "summary": "A tavern by the docks.", "parent_id": town["id"]}}, headers=_headers(person))
+        assert made.status_code == 200, made.text
+        kettle = made.json()["location"]
+        assert (kettle["name"], kettle["created"]) == ("The Copper Kettle", True)
+        row = server.get(f"/v1/location/{kettle['id']}", headers=_headers(person)).json()["location"]
+        assert (row["campaign_id"], row["parent_id"], row["provenance"]) == (campaign["id"], town["id"], "homebrew")
+        assert "A tavern by the docks." in row["entry"]
+        properties = server.get("/v1/record_metadata/of", params={"target_entity_type": "location", "target_entity_id": kettle["id"]}, headers=_headers(person)).json()["metadata"]
+        assert {(one["key"], one["value"], one["is_private"]) for one in properties} == {("GM only", "true", True), ("Made in play", "By the narrator", True)}
+        # The same name again, case aside, or an alias: the place it already has, nothing made.
+        again = server.post(url, json={"location": {"name": "the copper kettle"}}, headers=_headers(person)).json()["location"]
+        assert again == {"id": kettle["id"], "name": "The Copper Kettle", "created": False}
+        by_alias = server.post(url, json={"location": {"name": "the manor", "parent_id": town["id"]}}, headers=_headers(person)).json()["location"]
+        assert by_alias == {"id": house["id"], "name": "Halloway House", "created": False}
+        # Through the ability rpg-ai calls in process; a new place may have no parent.
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        ensure = loaded_ability(registry, "rpg_core", "ensure_location")
+        assert ensure is not None
+        assert ensure(registry, str(person.id), campaign["id"], "SALTMERE")["id"] == town["id"]
+        road = ensure(registry, str(person.id), campaign["id"], "The Coast Road")
+        assert road["created"] is True
+        assert server.get(f"/v1/location/{road['id']}", headers=_headers(person)).json()["location"]["parent_id"] is None
+        # A parent they can't read: not found, nothing made.
+        hidden = _create(server, other, "location", name="Elsewhere")
+        orphan = server.post(url, json={"location": {"name": "Nowhere Inn", "parent_id": hidden["id"]}}, headers=_headers(person))
+        assert orphan.status_code == 404, orphan.text
+        # Someone else's campaign: not theirs to read, so not found.
+        refused = server.post(url, json={"location": {"name": "Intruder's Den"}}, headers=_headers(other))
+        assert refused.status_code == 404, refused.text
+        names = sorted(one["name"] for one in _rows(server.get(f"/v1/location?campaign_id={campaign['id']}", headers=_headers(person)).json()))
+        assert names == ["Halloway House", "Saltmere", "The Coast Road", "The Copper Kettle"]
+
+
 class TestPregens:
     """Operator, 2026-11-21: setting-wide characters to pick from at a start, a couple per class."""
 
@@ -2909,4 +2954,4 @@ def test_only_the_play_abilities_are_an_agents_to_call() -> None:
     abilities = {info["name"]: method for method in vars(RPGCoreExtension).values() if (info := getattr(getattr(method, "__func__", method), "_ability_info", None))}
     hidden = {name for name, method in abilities.items() if not agent_invocable(getattr(method, "__func__", method))}
     assert hidden == {"remove_orphaned_records", "import_book", "rebuild_lore_chunks", "rebuild_world_keys", "register_instantiate_hook", "register_remove_hook", "register_adopt_hook", "register_embedder"}
-    assert len(abilities) == 42
+    assert len(abilities) == 43

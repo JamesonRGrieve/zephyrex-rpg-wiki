@@ -236,6 +236,16 @@ class RPGCoreExtension(AbstractStaticExtension):
         return ensure_person(model_registry, requester_id, campaign_id, name, summary).model_dump(mode="json")
 
     @classmethod
+    @ability("ensure_location")
+    def ensure_location(cls, model_registry: Any, requester_id: str, campaign_id: str, name: str, summary: Optional[str] = None, parent_id: Optional[str] = None) -> dict[str, Any]:
+        """The campaign's place called ``name`` (case aside, by name or alias), or a new one under
+        ``parent_id`` made GM only and in play, ``summary`` its entry: {id, name, created} (the
+        campaign's GM's; rpg-ai, as the narrator moves the party somewhere unlisted)."""
+        from zephyrex.extensions.rpg_core.BLL_RPGCore import ensure_location  # type: ignore[import-not-found]
+
+        return ensure_location(model_registry, requester_id, campaign_id, name, summary, parent_id).model_dump(mode="json")
+
+    @classmethod
     @backend_selector
     def select_backend(cls, ability_name: str, arguments: dict[str, Any]) -> Optional[str]:
         """Which backend serves a call to one of rpg_core's abilities (the operator, 2026-11-24,

@@ -20,6 +20,7 @@ import { campaignDocumentsGet } from './campaignDocuments';
 import { campaignElevatePost, campaignFillPersonPost } from './authoredNpcs';
 import { campaignFramingGet } from './campaignFraming';
 import { campaignPersonPost } from './ensurePerson';
+import { campaignLocationPost } from './ensureLocation';
 import { settingPregensGet } from './pregens';
 import { campaignInstantiatePost, campaignStartGet } from './scenarios';
 import { clockGet, clockPost, personMovePost, personMovesGet } from './worldTick';
@@ -72,11 +73,11 @@ function both<Row extends RecordRow, Create, Update>(spec: ResourceSpec<Row, Cre
 
 /** Every resource the catch-all answers, by its path. */
 const ROUTES: Record<string, Routes> = {
-  // Copy on start: POST /v1/campaign/{id}/instantiate.
+  // Copy on start: POST /v1/campaign/{id}/instantiate; the narrator's people and places: /person, /location.
   campaign: {
     ...both(campaigns),
     actions: { card_person: { POST: campaignCardPersonPost } },
-    recordActions: { instantiate: { POST: campaignInstantiatePost }, clock: { GET: clockGet, POST: clockPost }, person: { POST: campaignPersonPost }, framing: { GET: campaignFramingGet }, known_names: { GET: campaignKnownNamesGet }, fill_person: { POST: campaignFillPersonPost }, elevate: { POST: campaignElevatePost }, matching: { POST: campaignMatchingPost }, lore_search: { POST: campaignLoreSearchPost } },
+    recordActions: { instantiate: { POST: campaignInstantiatePost }, clock: { GET: clockGet, POST: clockPost }, person: { POST: campaignPersonPost }, location: { POST: campaignLocationPost }, framing: { GET: campaignFramingGet }, known_names: { GET: campaignKnownNamesGet }, fill_person: { POST: campaignFillPersonPost }, elevate: { POST: campaignElevatePost }, matching: { POST: campaignMatchingPost }, lore_search: { POST: campaignLoreSearchPost } },
   },
   // The world tick: people moved by the GM, each move kept.
   person_move: { collection: { GET: personMovesGet, POST: personMovePost }, record: {} },

@@ -404,6 +404,16 @@ class PersonEnsureEnvelope(PlainModel):
     person: PersonEnsure
 
 
+class LocationEnsure(PlainModel):
+    name: str = Field(..., description="The place, as the narrator named it (The Copper Kettle)")
+    summary: Optional[str] = Field(None, description="One line on it, its entry")
+    parent_id: Optional[str] = Field(None, description="The place it is in (the scene's town), for a new one")
+
+
+class LocationEnsureEnvelope(PlainModel):
+    location: LocationEnsure
+
+
 class PersonFill(PlainModel):
     person_id: str
     summary: Optional[str] = Field(None, description="One line on them: the entry's first paragraph")
@@ -467,6 +477,16 @@ class PersonEnsured(PlainModel):
 
 class PersonEnsuredOne(PlainModel):
     person: PersonEnsured
+
+
+class LocationEnsured(PlainModel):
+    id: str
+    name: str
+    created: bool = Field(..., description="Made now (false: the campaign already had it, by name or alias)")
+
+
+class LocationEnsuredOne(PlainModel):
+    location: LocationEnsured
 
 
 class FramingSetting(PlainModel):
@@ -546,6 +566,20 @@ class CampaignManager(AbstractBLLManager, RouterMixin):
     def ensure_person_route(self, id: str, person: PersonEnsure) -> PersonEnsuredOne:
         asked = PersonEnsure.model_validate(person)
         return PersonEnsuredOne(person=ensure_person(self.model_registry, str(self.requester.id), id, asked.name, asked.summary))
+
+    @custom_route(
+        method="POST",
+        path="/{id}/location",
+        input_model=LocationEnsureEnvelope,
+        output_model=LocationEnsuredOne,
+        authentication_type="jwt",
+        expose_in=(ExposeIn.REST,),
+        openapi_tags=("Campaigns",),
+        summary="A place of the campaign by name or alias, made (GM only, made in play) when it has none: the campaign's GM's",
+    )
+    def ensure_location_route(self, id: str, location: LocationEnsure) -> LocationEnsuredOne:
+        asked = LocationEnsure.model_validate(location)
+        return LocationEnsuredOne(location=ensure_location(self.model_registry, str(self.requester.id), id, asked.name, asked.summary, asked.parent_id))
 
     @custom_route(
         method="POST",
@@ -3095,6 +3129,45 @@ def ensure_person(model_registry: Any, requester_id: str, campaign_id: str, name
             ]
         )
     return PersonEnsured(id=str(made.id), name=str(made.name), created=True)
+
+
+def ensure_location(model_registry: Any, requester_id: str, campaign_id: str, name: str, summary: Optional[str] = None, parent_id: Optional[str] = None) -> LocationEnsured:
+    """The campaign's place called ``name`` (case aside, by name or alias), or a new one under
+    ``parent_id`` with ``summary`` as its entry, GM only, made in play: ensure_person's rule for
+    places (operator, 2026-12-13, via Zephyrex RPG: "We need the same location creation logic as
+    character creation"; the narrator's "Copper Kettle tavern" had no place, so the scene stayed
+    where it was). The campaign's GM's to do (EDIT on the campaign); the parent must be a place
+    they can read."""
+    from zephyrex.lib.RecordTarget import can_edit
+
+    wanted = checked_name(name)
+    _manager(model_registry, requester_id, CampaignManager).get(id=campaign_id)
+    if not can_edit(model_registry, requester_id, "campaign", campaign_id):
+        raise HTTPException(status_code=403, detail="Only the campaign's GM adds its places")
+    places = _manager(model_registry, requester_id, LocationManager)
+    folded = wanted.casefold()
+    rows = sorted(places.list(campaign_id=campaign_id) or [], key=lambda row: str(row.id))
+    for row in rows:
+        if str(row.name or "").strip().casefold() == folded:
+            return LocationEnsured(id=str(row.id), name=str(row.name), created=False)
+    for row in rows:
+        if any(alias.strip().casefold() == folded for alias in stored_names(getattr(row, "aliases", None))):
+            return LocationEnsured(id=str(row.id), name=str(row.name), created=False)
+    if parent_id:
+        places.get(id=parent_id)
+    line = (summary or "").strip()
+    entry = json.dumps([{"type": "p", "children": [{"text": line}]}]) if line else None
+    made = places.create(name=wanted, campaign_id=campaign_id, parent_id=parent_id or None, provenance=HOMEBREW, entry=entry)
+    if _serves(model_registry, "metadata"):
+        from zephyrex.extensions.metadata.BLL_Metadata import MetadataManager  # type: ignore[import-not-found]
+
+        MetadataManager(requester_id=env("SYSTEM_ID"), model_registry=model_registry).create(
+            entities=[
+                {"target_entity_type": "location", "target_entity_id": str(made.id), "key": GM_ONLY_PROPERTY, "value": "true", "value_type": "boolean", "is_private": True},
+                {"target_entity_type": "location", "target_entity_id": str(made.id), "key": MADE_IN_PLAY_PROPERTY, "value": "By the narrator", "value_type": "text", "is_private": True},
+            ]
+        )
+    return LocationEnsured(id=str(made.id), name=str(made.name), created=True)
 
 
 def _framing_of(model_registry: Any, requester_id: str, campaign: Any) -> tuple[str, str, str, list[str]]:
