@@ -3585,6 +3585,9 @@ class HookStateOut(PlainModel):
     excuse: Optional[str]
     requires: Optional[Any]
     resolved_at: Optional[datetime]
+    # Its entry as plain text, whole (Zephyrex RPG scen201, 2026-12-14: the narrator, never seeing
+    # the open hooks, invented a job in place of the scenario's): none when it has none.
+    description: Optional[str] = None
 
 
 def plot_state(model_registry: Any, requester_id: str, campaign_id: str) -> list[HookStateOut]:
@@ -3610,6 +3613,7 @@ def plot_state(model_registry: Any, requester_id: str, campaign_id: str) -> list
                 excuse=hook.excuse,
                 requires=requires,
                 resolved_at=hook.resolved_at,
+                description=(getattr(hook, "description", None) or None),
             )
         )
     return out

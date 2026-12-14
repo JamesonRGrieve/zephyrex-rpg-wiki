@@ -519,13 +519,16 @@ class TestNarrativeState:
         from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
 
         world_id = _create(server, person, "campaign", name="Plot World")["id"]
-        first = _create(server, person, "hook", name="Arrive", campaign_id=world_id)
+        first = _create(server, person, "hook", name="Arrive", campaign_id=world_id, description="Reach Saltmere before the tide turns.")
         second = _create(server, person, "hook", name="Hear the story", campaign_id=world_id, requires=first["id"], excuse="Renn won't talk to strangers")
         heard = _create(server, person, "hook", name="Hear the ghost", campaign_id=world_id, requires={"all": [first["id"], {"char": {"skill": "psyniscience"}}]})
         registry = server.app.state.model_registry  # type: ignore[attr-defined]
         plot = loaded_ability(registry, "rpg_core", "plot_state")
         states = {hook["name"]: (hook["state"], hook["excuse"]) for hook in plot(registry, str(person.id), world_id)}
         assert states == {"Arrive": ("available", None), "Hear the story": ("blocked", "Renn won't talk to strangers"), "Hear the ghost": ("blocked", None)}
+        # Each hook's description, whole, for the narrator's GM context (none when it has none).
+        told = {hook["name"]: hook["description"] for hook in plot(registry, str(person.id), world_id)}
+        assert told == {"Arrive": "Reach Saltmere before the tide turns.", "Hear the story": None, "Hear the ghost": None}
         report = _create(server, person, "journal", name="Session 1", kind="session_report", campaign_id=world_id)
         assert _put(server, person, "hook", first, resolved_at="2026-11-21T10:00:00", resolved_journal_id=report["id"]).status_code == 200
         states = {hook["name"]: hook["state"] for hook in plot(registry, str(person.id), world_id)}
