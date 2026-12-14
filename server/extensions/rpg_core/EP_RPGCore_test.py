@@ -1858,6 +1858,38 @@ class TestLoreSearch:
         rebuild = loaded_ability(registry, "rpg_core", "rebuild_lore_chunks")
         assert rebuild is not None and set(rebuild(registry, str(person.id)).values()) == {0}
 
+    def test_a_search_shapes_only_the_records_the_text_names(self, server: TestClient, person: Any, other: Any, monkeypatch: Any) -> None:
+        """Zephyrex RPG, 2026-12-14: lore_search shaped every found record (pictures, tags, ties) only
+        to learn who may see it, and worked the eras out twice; what it answers is unchanged."""
+        from zephyrex.extensions.rpg_core import BLL_RPGCore, LoreSearch  # type: ignore[import-not-found]
+
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        campaign = _create(server, person, "campaign", name="Lean Lore Campaign")
+        tam = _create(server, person, "person", name="Old Tam", kind="npc", campaign_id=campaign["id"], entry=self.ENTRY)
+        guild = _create(server, person, "faction", name="The Coin Guild", campaign_id=campaign["id"],
+                        entry=[{"type": "p", "children": [{"text": "Lends at winter rates to desperate innkeepers."}]}])
+        shaped: list[list[str]] = []
+        eras: list[str] = []
+        real_shown, real_eras = BLL_RPGCore._shown, BLL_RPGCore.era_excluded
+
+        def shown(model_registry: Any, entities: Any, requester_id: Any = None) -> Any:
+            shaped.append([entity.id for entity in entities])
+            return real_shown(model_registry, entities, requester_id)
+
+        def era_excluded(model_registry: Any, requester_id: str, campaign_id: str) -> Any:
+            eras.append(campaign_id)
+            return real_eras(model_registry, requester_id, campaign_id)
+
+        monkeypatch.setattr(BLL_RPGCore, "_shown", shown)
+        monkeypatch.setattr(BLL_RPGCore, "era_excluded", era_excluded)
+        got = LoreSearch.lore_search(registry, str(person.id), campaign["id"], "Old Tam frets about winter")
+        assert {passage.record_id for passage in got.passages} == {tam["id"], guild["id"]}
+        assert shaped == [[tam["id"]]] and eras == [campaign["id"]]
+        # The visibility read answers as world_entities_by_id does, for the GM and for a stranger.
+        both = {"person": {tam["id"]}, "faction": {guild["id"]}}
+        assert BLL_RPGCore.visible_record_ids(registry, str(person.id), both) == {tam["id"], guild["id"]}
+        assert BLL_RPGCore.visible_record_ids(registry, str(other.id), both) == set()
+
     def test_embedding_waits_for_postgres_and_holds_its_width(self, server: TestClient, person: Any) -> None:
         from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
         from zephyrex.extensions.rpg_core import LoreSearch  # type: ignore[import-not-found]

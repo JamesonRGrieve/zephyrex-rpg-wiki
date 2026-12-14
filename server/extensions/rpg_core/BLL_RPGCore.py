@@ -2017,10 +2017,27 @@ def setting_canon(
     return _paged(_gather(model_registry, requester_id, wanted, {"setting_id": setting_id}, True, start, floor, limit), limit, model_registry, requester_id)
 
 
-def world_entities_by_id(model_registry: Any, requester_id: str, ids: list[str]) -> WorldEntitiesPage:
+def visible_record_ids(model_registry: Any, requester_id: str, ids_by_kind: dict[str, set[str]]) -> set[str]:
+    """Which of the records (ids by kind) world_entities_by_id would answer the requester, without
+    shaping them: one list per kind present, no pictures, tags or ties (Zephyrex RPG, 2026-12-14:
+    lore_search shaped every record only to learn who may see it, holding the event loop)."""
+    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
+
+    visible: set[str] = set()
+    for kind, manager_class in WORLD_ENTITY_MANAGERS.items():
+        ids = sorted(ids_by_kind.get(kind) or ())
+        manager = _manager(model_registry, requester_id, manager_class) if ids else None
+        for start in range(0, len(ids), 100):
+            rows = _listed(manager, [FieldComparison(manager.Model, "id", "in", ids[start : start + 100])])
+            visible.update(str(row.id) for row in rows if not getattr(row, "is_template", None))
+    return visible
+
+
+def world_entities_by_id(model_registry: Any, requester_id: str, ids: list[str], kinds_of: Optional[dict[str, str]] = None) -> WorldEntitiesPage:
     """The named records (rpg-ai's sandbox cast: persons from several campaigns, or a setting's
     canon), shaped as the sync shapes them, under the requester's access. An id the requester can't
-    see, a deleted record, a template or an unknown id is simply absent; ``next`` is always none."""
+    see, a deleted record, a template or an unknown id is simply absent; ``next`` is always none.
+    ``kinds_of`` (each id's kind, when the caller knows it) reads only the kinds named."""
     from zephyrex.logic.AbstractLogicManager.models import FieldComparison
 
     try:
@@ -2029,8 +2046,11 @@ def world_entities_by_id(model_registry: Any, requester_id: str, ids: list[str])
         raise HTTPException(status_code=422, detail=str(error)) from error
     found: list[WorldEntity] = []
     for kind, manager_class in WORLD_ENTITY_MANAGERS.items():
+        asked = wanted if kinds_of is None else [one for one in wanted if kinds_of.get(one) == kind]
+        if not asked:
+            continue
         manager = _manager(model_registry, requester_id, manager_class)
-        for record in manager.list(filters=[FieldComparison(manager.Model, "id", "in", wanted)]) or []:
+        for record in manager.list(filters=[FieldComparison(manager.Model, "id", "in", asked)]) or []:
             if getattr(record, "is_template", None):
                 continue
             found.append(_entity(kind, record, getattr(record, "updated_at", None) or record.created_at, False))
@@ -2225,12 +2245,14 @@ def world_entities_matching(
     limit: int = 50,
     include_setting: bool = True,
     tags: Optional[list[str]] = None,
+    excluded: Optional[frozenset[str]] = None,
 ) -> WorldEntitiesMatched:
     """Only the campaign's records (and, with ``include_setting``, its setting's canon) whose name,
     alias or keyword the text names, plus the always-active ones: found through the key index (an
     indexed lookup of the text's word n-grams), never by reading the setting. ``tags`` keeps those
     tagged with any of the names. Most specific first (the longest key named), at most ``limit``
-    (1 to 100); shaped and secret-kept as world_entities_by_id."""
+    (1 to 100); shaped and secret-kept as world_entities_by_id. ``excluded`` is era_excluded's answer
+    for the campaign, when the caller has it already."""
     from zephyrex.logic.AbstractLogicManager.models import FieldComparison
     from zephyrex.extensions.wiki_shared.WorldKeys import ALWAYS, text_grams  # type: ignore[import-not-found]
 
@@ -2239,7 +2261,8 @@ def world_entities_matching(
     setting_id = str(getattr(campaign, "setting_id", "") or "")
     grams = sorted(text_grams(text) | {ALWAYS})
     keys = WorldKeyManager(requester_id=env("SYSTEM_ID"), model_registry=model_registry)
-    excluded = era_excluded(model_registry, requester_id, str(campaign_id)) if include_setting else frozenset()
+    if excluded is None:
+        excluded = era_excluded(model_registry, requester_id, str(campaign_id)) if include_setting else frozenset()
     matched: dict[str, list[str]] = {}
     kinds: dict[str, str] = {}
     for start in range(0, len(grams), KEY_BATCH):
@@ -2255,7 +2278,7 @@ def world_entities_matching(
     for start in range(0, len(ranked), 100):
         if len(found) >= limit:
             break
-        page = world_entities_by_id(model_registry, requester_id, ranked[start : start + 100]).world_entities
+        page = world_entities_by_id(model_registry, requester_id, ranked[start : start + 100], kinds).world_entities
         found.extend(entity for entity in page if not wanted or wanted & {tag.casefold() for tag in entity.tags})
     found = found[:limit]
     return WorldEntitiesMatched(world_entities=found, matched={entity.id: sorted(set(matched[entity.id])) for entity in found})

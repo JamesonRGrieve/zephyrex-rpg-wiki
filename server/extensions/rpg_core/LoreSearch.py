@@ -400,7 +400,7 @@ def lore_search(
 ) -> LoreSearched:
     """The campaign's passages for ``query``, best first, at most ``k`` and ``token_budget``."""
     from zephyrex.logic.AbstractLogicManager.models import FieldComparison
-    from zephyrex.extensions.rpg_core.BLL_RPGCore import CampaignManager, _manager, era_excluded, world_entities_by_id, world_entities_matching  # type: ignore[import-not-found]
+    from zephyrex.extensions.rpg_core.BLL_RPGCore import CampaignManager, _manager, era_excluded, visible_record_ids, world_entities_matching  # type: ignore[import-not-found]
 
     campaign = _manager(model_registry, requester_id, CampaignManager).get(id=campaign_id)
     excluded = era_excluded(model_registry, requester_id, campaign_id) if include_setting else frozenset()
@@ -414,7 +414,7 @@ def lore_search(
     rankings: dict[str, list[str]] = {}
 
     # exact: each named record's first passage, in world_entities_matching's order.
-    named = world_entities_matching(model_registry, requester_id, campaign_id, query, limit=k, include_setting=include_setting, tags=tags)
+    named = world_entities_matching(model_registry, requester_id, campaign_id, query, limit=k, include_setting=include_setting, tags=tags, excluded=excluded)
     order = [entity.id for entity in named.world_entities]
     exact: list[str] = []
     if order:
@@ -451,10 +451,11 @@ def lore_search(
     ids = [one for one, _score in fused][: max(k * 3, k)]
     rows = {str(row.id): row for row in chunks.list(filters=[FieldComparison(chunks.Model, "id", "in", ids)]) or []} if ids else {}
     # What the requester may see: the records world_entities_by_id answers for them.
-    records = sorted({str(row.target_entity_id) for row in rows.values() if row.target_entity_type != BOOK})
-    visible: set[str] = set()
-    for start in range(0, len(records), 100):
-        visible.update(entity.id for entity in world_entities_by_id(model_registry, requester_id, records[start : start + 100]).world_entities)
+    records: dict[str, set[str]] = {}
+    for row in rows.values():
+        if row.target_entity_type != BOOK:
+            records.setdefault(str(row.target_entity_type), set()).add(str(row.target_entity_id))
+    visible = visible_record_ids(model_registry, requester_id, records)
     ordered = [
         LorePassage(
             id=one,
