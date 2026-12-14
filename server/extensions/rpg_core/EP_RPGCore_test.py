@@ -2448,6 +2448,29 @@ class TestInvariants:
         [copy] = _rows(server.get(f"/v1/person?campaign_id={start['campaign_id']}", headers=_headers(other)).json())
         assert json.loads(copy["invariants"]) == ["Never betrays the Patriarch"]
 
+    def test_a_list_of_people_checks_the_gm_once_per_scope(self, server: TestClient, person: Any, other: Any, monkeypatch: Any) -> None:
+        """Zephyrex RPG, 2026-12-14: a list of people ran a permission check per person, holding the
+        event loop; one query per kind of scope answers the whole list, the GM's and a player's alike."""
+        from zephyrex.extensions.rpg_core import BLL_RPGCore  # type: ignore[import-not-found]
+
+        campaign = _create(server, person, "campaign", name="Many Oaths Test")
+        for name in ("Ash", "Bram", "Cole", "Dara"):
+            _create(server, person, "person", name=name, kind="npc", campaign_id=campaign["id"], invariants=[f"{name} never lies"])
+        checks: list[tuple[str, int]] = []
+        real = BLL_RPGCore._editable_ids
+
+        def counted(registry: Any, requester: str, kind: str, ids: Any) -> set[str]:
+            ids = list(ids)
+            checks.append((kind, len(ids)))
+            return real(registry, requester, kind, ids)
+
+        monkeypatch.setattr(BLL_RPGCore, "_editable_ids", counted)
+        gm = _rows(server.get(f"/v1/person?campaign_id={campaign['id']}", headers=_headers(person)).json())
+        assert sorted(json.loads(row["invariants"])[0] for row in gm) == ["Ash never lies", "Bram never lies", "Cole never lies", "Dara never lies"]
+        assert checks == [("campaign", 1)]
+        # Anyone else edits none of it (the shared-scenario case above shows them masked).
+        assert real(server.app.state.model_registry, str(other.id), "campaign", [campaign["id"]]) == set()  # type: ignore[attr-defined]
+
 
 class TestSetAttitude:
     """Zephyrex RPG, 2026-11-28: play writes an attitude back for the story's dispositions check;
@@ -2628,6 +2651,45 @@ class TestItemsInPlay:
         registry = server.app.state.model_registry  # type: ignore[attr-defined]
         [lying] = loaded_ability(registry, "rpg_core", "items_at")(registry, str(person.id), copy["id"])["items"]
         assert (lying["owner_faction_id"], lying["owner_name"]) == (copied_order["id"], "The Order")
+
+    def test_the_reads_do_not_grow_with_the_items(self, server: TestClient, person: Any, monkeypatch: Any) -> None:
+        """Zephyrex RPG, 2026-12-14: items_at and items_carried read a carry row, an item and an
+        owner per instance, holding the event loop; each kind is read once for the whole answer."""
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+        from zephyrex.extensions.rpg_core import Items  # type: ignore[import-not-found]
+
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        call = lambda name, *args: loaded_ability(registry, "rpg_core", name)(registry, str(person.id), *args)  # noqa: E731
+        reads = [0]
+        real = Items._live
+
+        def counted(*args: Any, **kwargs: Any) -> list[Any]:
+            reads[0] += 1
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(Items, "_live", counted)
+
+        def counts(size: int) -> tuple[int, int, list[str]]:
+            campaign = _create(server, person, "campaign", name=f"Hoard {size}")
+            hall = _create(server, person, "location", name="Hall", kind="building", campaign_id=campaign["id"])
+            owner = _create(server, person, "person", name="Owner", kind="npc", campaign_id=campaign["id"])
+            blade = _create(server, person, "item", name="Blade", kind="weapon")
+            for number in range(size):
+                named = _create(server, person, "item", name=f"Blade {number}", kind="weapon", base_item_id=blade["id"])
+                _create(server, person, "item_instance", item_id=named["id"], location_id=hall["id"], owner_person_id=owner["id"])
+                _create(server, person, "item_instance", item_id=named["id"], owner_person_id=owner["id"])
+            reads[0] = 0
+            lying = call("items_at", hall["id"])["items"]
+            at = reads[0]
+            reads[0] = 0
+            carried = call("items_carried", [owner["id"]])["items"][owner["id"]]
+            assert len(lying) == len(carried) == size
+            assert {(one["base_name"], one["owner_name"]) for one in lying + carried} == {("Blade", "Owner")}
+            return at, reads[0], sorted(one["name"] for one in carried)
+
+        small, large = counts(2), counts(6)
+        assert small[:2] == large[:2], (small, large)
+        assert large[2] == [f"Blade {number}" for number in range(6)]
 
     def test_a_start_copies_the_items_lying_at_its_places(self, server: TestClient, person: Any) -> None:
         scenario = _create(server, person, "campaign", name="Loose Loot Test", is_scenario=True)

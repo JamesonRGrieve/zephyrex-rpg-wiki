@@ -130,6 +130,36 @@ def _holding(holdings: Any, instance_id: str) -> Optional[Any]:
     return rows[0] if rows else None
 
 
+def _by_id(manager: Any, ids: Any) -> dict[str, Any]:
+    """Live rows by id, read in one list (Zephyrex RPG, 2026-12-14: a read per row held the event
+    loop in synchronous DB reads); one the requester can't see is absent."""
+    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
+
+    wanted = sorted({str(one) for one in ids if one})
+    if not wanted:
+        return {}
+    return {str(row.id): row for row in _live(manager, [FieldComparison(manager.Model, "id", "in", wanted)])}
+
+
+def _holdings_of(holdings: Any, instance_ids: Any) -> dict[str, Any]:
+    """Each instance's carry row, as _holding finds it (the first listed), in one list."""
+    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
+
+    wanted = sorted({str(one) for one in instance_ids if one})
+    found: dict[str, Any] = {}
+    if wanted:
+        for row in _live(holdings, [FieldComparison(holdings.Model, "item_instance_id", "in", wanted)]):
+            found.setdefault(str(row.item_instance_id), row)
+    return found
+
+
+def _catalogue(items: Any, instances: Any) -> dict[str, Any]:
+    """The items the instances are of, and the plain items those named ones are made from: two lists."""
+    found = _by_id(items, (instance.item_id for instance in instances))
+    found.update(_by_id(items, (getattr(item, "base_item_id", None) for item in list(found.values()) if str(getattr(item, "base_item_id", None) or "") not in found)))
+    return found
+
+
 def _carried_by(instance: Any, holding: Optional[Any], person_id: str) -> Optional[int]:
     """How many of ``instance`` the person carries, or none when they don't carry it."""
     if holding is not None:
@@ -153,6 +183,17 @@ class Owners:
         self.people, self.factions = people, factions
         self.names: dict[tuple[str, str], Optional[str]] = {}
 
+    def read(self, instances: Any) -> None:
+        """Every owner of ``instances`` named in one list per kind, not one read each."""
+        owners = [_owner_of(instance) for instance in instances]
+        # A person owner is the one name reads, as in name().
+        wanted = {"person": {person for person, _ in owners if person}, "faction": {faction for person, faction in owners if faction and not person}}
+        for kind, manager in (("person", self.people), ("faction", self.factions)):
+            ids = {one for one in wanted[kind] if (kind, one) not in self.names}
+            rows = _by_id(manager, ids)
+            for one in ids:
+                self.names[(kind, one)] = (str(rows[one].name or "") or None) if one in rows else None
+
     def name(self, instance: Any) -> Optional[str]:
         person, faction = _owner_of(instance)
         key = ("person", person) if person else ("faction", faction) if faction else None
@@ -175,16 +216,15 @@ def _stackable(items: Any, item_id: Optional[str]) -> bool:
         return False
 
 
-def _shown(instance: Any, items: Any, holding: Optional[Any], owners: Owners) -> ItemHere:
+def _shown(instance: Any, catalogue: dict[str, Any], holding: Optional[Any], owners: Owners) -> ItemHere:
+    """``catalogue`` is _catalogue's: the items, read once for the whole answer."""
     name, kind, base_name = "", None, None
-    if instance.item_id:
-        try:
-            item = _one(items, instance.item_id)
-            name, kind = str(item.name or ""), item.kind
-            if getattr(item, "base_item_id", None):
-                base_name = str(_one(items, item.base_item_id).name or "") or None
-        except HTTPException:
-            pass
+    item = catalogue.get(str(instance.item_id)) if instance.item_id else None
+    if item is not None:
+        name, kind = str(item.name or ""), item.kind
+        base = catalogue.get(str(getattr(item, "base_item_id", None) or ""))
+        if base is not None:
+            base_name = str(base.name or "") or None
     held = {"type": str(holding.target_entity_type), "id": str(holding.target_entity_id)} if holding is not None else None
     amount = _quantity(holding.quantity) if holding is not None else _quantity(instance.quantity)
     return ItemHere(
@@ -221,20 +261,23 @@ def items_at(model_registry: Any, requester_id: str, location_id: str, include_i
             frontier = children
     lying = _live(instances, [FieldComparison(instances.Model, "location_id", "in", wanted)])
     held_here = _live(holdings, [FieldComparison(holdings.Model, "target_entity_id", "in", wanted)])
-    shown: dict[str, ItemHere] = {}
+    # Each kind of row read once for the whole answer, not once per instance.
+    carried = _holdings_of(holdings, (row.id for row in lying))
+    here: dict[str, tuple[Any, Optional[Any]]] = {}
     for instance in lying:
-        holding = _holding(holdings, str(instance.id))
+        holding = carried.get(str(instance.id))
         if holding is None or holding.target_entity_type in OPEN_HOLDERS:
-            shown[str(instance.id)] = _shown(instance, items, holding, owners)
-    for holding in held_here:
-        if holding.target_entity_type != "location" or str(holding.item_instance_id) in shown:
-            continue
-        try:
-            instance = _one(instances, holding.item_instance_id)
-        except HTTPException:
-            continue
-        shown[str(instance.id)] = _shown(instance, items, holding, owners)
-    return ItemsAt(items=sorted(shown.values(), key=lambda one: (one.name.casefold(), one.item_instance_id)))
+            here[str(instance.id)] = (instance, holding)
+    placed = [holding for holding in held_here if holding.target_entity_type == "location" and str(holding.item_instance_id) not in here]
+    more = _by_id(instances, (holding.item_instance_id for holding in placed))
+    for holding in placed:
+        instance = more.get(str(holding.item_instance_id))
+        if instance is not None and str(instance.id) not in here:
+            here[str(instance.id)] = (instance, holding)
+    catalogue = _catalogue(items, [instance for instance, _ in here.values()])
+    owners.read([instance for instance, _ in here.values()])
+    shown = [_shown(instance, catalogue, holding, owners) for instance, holding in here.values()]
+    return ItemsAt(items=sorted(shown, key=lambda one: (one.name.casefold(), one.item_instance_id)))
 
 
 def items_carried(model_registry: Any, requester_id: str, person_ids: list[str]) -> ItemsCarried:
@@ -252,17 +295,17 @@ def items_carried(model_registry: Any, requester_id: str, person_ids: list[str])
     visible = {str(row.id) for row in _live(people, [FieldComparison(people.Model, "id", "in", wanted)])}
     found: dict[str, list[ItemHere]] = {one: [] for one in wanted if one in visible}
     rows = [row for row in _live(holdings, [FieldComparison(holdings.Model, "target_entity_id", "in", sorted(visible))]) if row.target_entity_type == "person"] if visible else []
-    for holding in rows:
-        try:
-            instance = _one(instances, holding.item_instance_id)
-        except HTTPException:
-            continue
-        found[str(holding.target_entity_id)].append(_shown(instance, items, holding, owners))
+    # Each kind of row read once for the whole answer, not once per instance.
+    held = _by_id(instances, (holding.item_instance_id for holding in rows))
+    pairs = [(str(holding.target_entity_id), held[str(holding.item_instance_id)], holding) for holding in rows if str(holding.item_instance_id) in held]
     owned = _live(instances, [FieldComparison(instances.Model, "owner_person_id", "in", sorted(visible))]) if visible else []
-    for instance in owned:
-        if instance.location_id or _holding(holdings, str(instance.id)) is not None:
-            continue
-        found[str(instance.owner_person_id)].append(_shown(instance, items, None, owners))
+    unplaced = [instance for instance in owned if not instance.location_id]
+    carry = _holdings_of(holdings, (instance.id for instance in unplaced))
+    pairs += [(str(instance.owner_person_id), instance, None) for instance in unplaced if str(instance.id) not in carry]
+    catalogue = _catalogue(items, [instance for _, instance, _ in pairs])
+    owners.read([instance for _, instance, _ in pairs])
+    for person, instance, holding in pairs:
+        found[person].append(_shown(instance, catalogue, holding, owners))
     for one in found.values():
         one.sort(key=lambda item: (item.name.casefold(), item.item_instance_id))
     return ItemsCarried(items=found)

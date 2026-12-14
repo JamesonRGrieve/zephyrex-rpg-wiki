@@ -3977,6 +3977,27 @@ def remove_orphaned_records(model_registry: Any, requester_id: str, dry_run: boo
 _INVARIANTS_UNMASKED: "contextvars.ContextVar[bool]" = contextvars.ContextVar("rpg_core_invariants_unmasked", default=False)
 
 
+def _editable_ids(model_registry: Any, requester_id: str, record_type: str, ids: Any) -> set[str]:
+    """Which of ``ids`` (records of ``record_type``) the requester may edit, in one query: the
+    framework's EDIT filter, the one its update guards with; deleted ones are not."""
+    from zephyrex.database.StaticPermissions import PermissionType, generate_permission_filter
+    from zephyrex.lib.RecordTarget import record_manager
+
+    wanted = sorted({str(one) for one in ids if one})
+    if not wanted:
+        return set()
+    db_cls = record_manager(model_registry, record_type)(requester_id=requester_id, model_registry=model_registry).DB
+    base = model_registry.DB.manager.Base
+    session = model_registry.DB.session()
+    try:
+        query = session.query(db_cls.id).filter(db_cls.id.in_(wanted), generate_permission_filter(requester_id, db_cls, session, base, PermissionType.EDIT))
+        if hasattr(db_cls, "deleted_at"):
+            query = query.filter(db_cls.deleted_at.is_(None))
+        return {str(found) for (found,) in query.all()}
+    finally:
+        session.close()
+
+
 def _mask_invariants(context: HookContext) -> None:
     if context.method_name not in ("get", "list") or _INVARIANTS_UNMASKED.get():
         return
@@ -3984,19 +4005,21 @@ def _mask_invariants(context: HookContext) -> None:
     rows = result if isinstance(result, list) else [result]
     if not any(getattr(row, "invariants", None) for row in rows):
         return
-    from zephyrex.lib.RecordTarget import can_edit
-
     registry, requester = context.manager.model_registry, str(context.manager.requester.id)
-    allowed: dict[tuple[str, str], bool] = {}
 
-    def gm_of(row: Any) -> bool:
+    def scope(row: Any) -> tuple[str, str]:
         campaign, setting = getattr(row, "campaign_id", None), getattr(row, "setting_id", None)
-        scope = ("campaign", str(campaign)) if campaign else ("setting", str(setting)) if setting else ("person", str(row.id))
-        if scope not in allowed:
-            allowed[scope] = bool(can_edit(registry, requester, *scope))
-        return allowed[scope]
+        return ("campaign", str(campaign)) if campaign else ("setting", str(setting)) if setting else ("person", str(row.id))
 
-    shown = [row.model_copy(update={"invariants": None}) if getattr(row, "invariants", None) and not gm_of(row) else row for row in rows]
+    # One query per kind of scope for the whole list, not a permission check per row (Zephyrex RPG,
+    # 2026-12-14: a list of people held the event loop in a check each).
+    scopes: dict[str, set[str]] = {}
+    for row in rows:
+        if getattr(row, "invariants", None):
+            kind, scope_id = scope(row)
+            scopes.setdefault(kind, set()).add(scope_id)
+    editable = {(kind, one) for kind, ids in scopes.items() for one in _editable_ids(registry, requester, kind, ids)}
+    shown = [row.model_copy(update={"invariants": None}) if getattr(row, "invariants", None) and scope(row) not in editable else row for row in rows]
     if any(new is not old for new, old in zip(shown, rows)):
         context.set_result(shown if isinstance(result, list) else shown[0])
 
