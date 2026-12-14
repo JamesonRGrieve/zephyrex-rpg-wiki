@@ -854,12 +854,17 @@ class Importer:
             # Their gender on the record itself, beside the Gender property (operator, 2026-11-25:
             # "It's misgendering characters … Need pronoun enforcement").
             fields["gender"] = _text(meta.get("gender"))
-        if kind == "person" and _text(meta.get("known")):
+        if kind == "person":
             # Known to the party by name from the start (a scenario's patron; operator, 2026-11-25).
-            if _text(meta.get("known")) == "party":
+            # The vault is the source: a note that no longer says known: party clears a record that
+            # still holds it (Zephyrex RPG scen200, 2026-12-14: a stale True gave a name away).
+            known = _text(meta.get("known"))
+            if known == "party":
                 fields["known_to_party"] = True
-            else:
-                self.report.unread.setdefault(placed.note.path, []).append(f"known: {_text(meta.get('known'))} (only party is read)")
+            elif placed.record.get("known_to_party"):
+                fields["known_to_party"] = False
+            if known and known != "party":
+                self.report.unread.setdefault(placed.note.path, []).append(f"known: {known} (only party is read)")
         if kind == "person" and _text(meta.get("unnamed_as")):
             # How they read to a party that doesn't know their name (operator, 2026-11-25).
             try:

@@ -487,6 +487,24 @@ def test_a_re_run_writes_the_scenarios_own_record_beside_a_playthrough_that_has_
     assert "person Bryn" in forced.updated
 
 
+def test_a_note_that_drops_known_party_clears_it_on_the_record(api: Api, tmp_path: Path) -> None:
+    """Zephyrex RPG scen200, 2026-12-14: Ysolde's note lost its known: party, yet a re-import left
+    her record known to the party, so the narrator named her before she gave her name. The vault
+    is the source: the field's absence clears it, and a second run then changes nothing."""
+    note = tmp_path / "Characters" / "Ysolde.md"
+    note.parent.mkdir()
+    head = "---\nentity_type: person\nkind: npc\nname: Ysolde\ncampaign: Grey Hood\n"
+    note.write_text(head + "known: party\n---\nA woman in a grey hood.\n", encoding="utf-8")
+    assert Importer(api, setting_slug=api.fantasy).run(read_vault(tmp_path)).refused == []  # type: ignore[attr-defined]
+    [scenario] = [row for row in api.list("campaign") if row["name"] == "Grey Hood"]
+    assert _one(api, "person", scenario["id"], "Ysolde")["known_to_party"] is True
+    note.write_text(head + "---\nA woman in a grey hood.\n", encoding="utf-8")
+    again = Importer(api, setting_slug=api.fantasy).run(read_vault(tmp_path))  # type: ignore[attr-defined]
+    assert "person Ysolde" in again.updated, again.text(False)
+    assert not _one(api, "person", scenario["id"], "Ysolde").get("known_to_party")
+    assert "person Ysolde" in Importer(api, setting_slug=api.fantasy).run(read_vault(tmp_path)).unchanged  # type: ignore[attr-defined]
+
+
 def test_a_framing_notes_starting_level_is_set_where_the_back_end_keeps_it() -> None:
     """Zephyrex RPG, 2026-11-25: a fresh import should be playable as imported. A framing note's
     starting_level: sets the campaign's (VTT's field) where the campaign carries it; a campaign
