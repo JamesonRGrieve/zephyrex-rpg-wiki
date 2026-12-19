@@ -2917,6 +2917,75 @@ class TestGiveItem:
                 raise AssertionError(args)
 
 
+class TestForkState:
+    """Zephyrex RPG, 2026-12-19 (matrix scen292): a fork from an earlier line starts from the
+    campaign's records as they were then, not as the abandoned branch left them."""
+
+    def test_a_restore_puts_play_back_and_deletes_nothing(self, server: TestClient, person: Any, other: Any) -> None:
+        from fastapi import HTTPException
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+        from zephyrex.extensions.world_inventory.BLL_WorldInventory import ItemInstanceManager  # type: ignore[import-not-found]
+        from zephyrex.extensions.world_narrative.BLL_WorldNarrative import HookManager  # type: ignore[import-not-found]
+        from zephyrex.lib.Environment import env
+
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        me, system = str(person.id), str(env("SYSTEM_ID"))
+        call = lambda name, *args: loaded_ability(registry, "rpg_core", name)(registry, me, *args)  # noqa: E731
+        campaign = _create(server, person, "campaign", name="Fork Harbour")
+        quay = _create(server, person, "location", name="Fork Quay", kind="district", campaign_id=campaign["id"])
+        inn = _create(server, person, "location", name="Fork Inn", kind="building", campaign_id=campaign["id"])
+        pell = _create(server, person, "person", name="Pell Fork", kind="pc", campaign_id=campaign["id"])
+        vey = _create(server, person, "person", name="Vey Fork", kind="npc", campaign_id=campaign["id"])
+        dagger = _create(server, person, "item", name="Fork dagger", kind="weapon", campaign_id=campaign["id"])
+        torch = _create(server, person, "item", name="Fork torch", kind="misc", stack_size=10, campaign_id=campaign["id"])
+        hook = _create(server, person, "hook", name="Find the forked key", kind="objective", campaign_id=campaign["id"])
+        call("move_person", pell["id"], quay["id"], "Arrives")
+        call("advance_clock", campaign["id"], 60, "Morning")
+        blade = call("give_item", pell["id"], dagger["id"])["item_instance_id"]
+        torches = call("give_item", pell["id"], torch["id"], 3)["item_instance_id"]
+        call("set_attitude", vey["id"], "party", "friendly")
+        state = call("export_state", campaign["id"])
+        assert state["version"] == 1 and call("export_state", campaign["id"]) == state
+
+        # The branch that is abandoned: moved, dropped, spent, a seal taken, a grudge, a hook done.
+        call("move_person", pell["id"], inn["id"], "Walks")
+        call("advance_clock", campaign["id"], 120, "Later")
+        call("drop_item", pell["id"], blade, None, inn["id"])
+        call("spend_item", pell["id"], torches, 3)
+        seal = call("new_item", campaign["id"], "Forked customs seal")["item_id"]
+        taken = call("give_item", pell["id"], seal)["item_instance_id"]
+        call("set_attitude", vey["id"], "party", "hostile")
+        HookManager(requester_id=system, model_registry=registry).update(id=hook["id"], resolved_at="2026-12-19T12:00:00+00:00")
+        later = _create(server, person, "person", name="Later Fork", kind="npc", campaign_id=campaign["id"])
+
+        done = call("restore_state", campaign["id"], state)
+        assert done["restored"]["people"] == 1 and done["restored"]["campaign"] == 1 and list(done["remade"]) == [torches]
+        made_since = {one["kind"]: one["ids"] for one in done["not_restored"]}
+        assert made_since["people"] == [later["id"]] and made_since["items"] == [taken]
+        assert [one for one in call("export_state", campaign["id"])["people"] if one["id"] != later["id"]] == state["people"]
+        assert call("export_state", campaign["id"])["clock_minutes"] == state["clock_minutes"]
+        carried = {(one["name"], one["quantity"]) for one in call("items_carried", [pell["id"]])["items"][pell["id"]]}
+        assert carried == {("Fork dagger", 1), ("Fork torch", 3)}
+        assert call("items_at", inn["id"])["items"] == []
+        seal_row = ItemInstanceManager.trusted(registry).get(id=taken)
+        assert seal_row.location_id is None  # kept, held by no one and lying nowhere
+        assert call("current_attitudes", campaign["id"], [vey["id"]])[vey["id"]]["party"] == "friendly"
+        assert HookManager.trusted(registry).get(id=hook["id"]).resolved_at is None
+
+        # Restoring the same state again makes nothing twice.
+        again = call("restore_state", campaign["id"], state)
+        assert sum(again["restored"].values()) == 0 and again["remade"] == done["remade"]
+        assert len(call("items_carried", [pell["id"]])["items"][pell["id"]]) == 2
+
+        for who, bad, status in ((other, state, 403), (person, {**state, "version": 2}, 422), (person, {**state, "people": "x"}, 422)):
+            try:
+                loaded_ability(registry, "rpg_core", "restore_state")(registry, str(who.id), campaign["id"], bad)
+            except HTTPException as error:
+                assert error.status_code in (status, 404), (status, error.status_code)
+            else:
+                raise AssertionError(status)
+
+
 class TestCampaignOverlays:
     """Operator, 2026-11-30: "Build the overlay". A campaign's overlay on one of its setting's canon
     records: canon stays as every campaign shares it; the campaign reads its own entry and links."""

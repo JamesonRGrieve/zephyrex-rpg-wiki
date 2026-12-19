@@ -417,6 +417,29 @@ class RPGCoreExtension(AbstractStaticExtension):
         return new_item(model_registry, requester_id, campaign_id, name, description).model_dump(mode="json")
 
     @classmethod
+    @ability("export_state")
+    def export_state(cls, model_registry: Any, requester_id: str, campaign_id: str) -> dict[str, Any]:
+        """The campaign's play state as a value, for an in-chat fork to restore (Zephyrex RPG,
+        2026-12-19): its clock; each of its people's place, death date and known_to_party; item
+        instances and who holds them; dispositions; hooks' resolution; party sightings. Its own
+        records only, never canon; versioned, in a stable order. The campaign's GM or SYSTEM only."""
+        from zephyrex.extensions.rpg_core.ForkState import export_state  # type: ignore[import-not-found]
+
+        return export_state(model_registry, requester_id, campaign_id)
+
+    @classmethod
+    @ability("restore_state")
+    def restore_state(cls, model_registry: Any, requester_id: str, campaign_id: str, state: dict[str, Any]) -> dict[str, Any]:
+        """Put the campaign's play state back as export_state gave it: {restored: {kind: n}, remade:
+        {old item instance id: new}, not_restored: [{kind, ids, why}]}. Ordinary updates, never a
+        record deleted; holdings are put back exactly, and an item instance not in the state is
+        left held by no one and lying nowhere. A state not export_state's for this campaign is
+        refused (422) before anything is written. The campaign's GM or SYSTEM only."""
+        from zephyrex.extensions.rpg_core.ForkState import restore_state  # type: ignore[import-not-found]
+
+        return restore_state(model_registry, requester_id, campaign_id, state).model_dump(mode="json")
+
+    @classmethod
     @ability("drop_item")
     def drop_item(
         cls, model_registry: Any, requester_id: str, person_id: str, item_instance_id: str, quantity: Optional[int] = None, location_id: Optional[str] = None
