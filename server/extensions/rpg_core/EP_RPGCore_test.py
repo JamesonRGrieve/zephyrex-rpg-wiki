@@ -2882,6 +2882,40 @@ class TestGiveItem:
         else:
             raise AssertionError("a limit that isn't a number")
 
+    def test_new_item_makes_a_plain_kind_once_for_the_campaigns_gm(self, server: TestClient, person: Any, other: Any) -> None:
+        """Zephyrex RPG, 2026-12-19: "pockets the brass customs seal" names nothing find_items
+        knows; the GM (or SYSTEM) makes a plain kind of the campaign's, never a second of a name it
+        already sees, and give_item hands it over."""
+        from fastapi import HTTPException
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+        from zephyrex.lib.Environment import env
+
+        realm = _create(server, person, "setting", name="Seal Realms")
+        campaign = _create(server, person, "campaign", name="Customs House", setting_id=realm["id"])
+        lamp = _create(server, person, "item", name="Harbour Lamp", kind="misc", setting_id=realm["id"])
+        clerk = _create(server, person, "person", name="Pell", kind="pc", campaign_id=campaign["id"])
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        new = loaded_ability(registry, "rpg_core", "new_item")
+        find = loaded_ability(registry, "rpg_core", "find_items")
+
+        made = new(registry, str(person.id), campaign["id"], "  Brass customs   seal ", "Stamped with the port's crest.")
+        assert made["created"] is True and made["name"] == "Brass customs seal"
+        found = find(registry, str(person.id), campaign["id"], "pockets the brass customs seal")["items"]
+        assert found[0]["id"] == made["item_id"] and found[0]["kind"] == "misc" and found[0]["summary"] == "Stamped with the port's crest."
+        # The same name again, any case: the kind it has, from the GM or SYSTEM; canon counts too.
+        again = new(registry, str(env("SYSTEM_ID")), campaign["id"], "brass CUSTOMS seal")
+        assert again == {"item_id": made["item_id"], "name": "Brass customs seal", "created": False}
+        assert new(registry, str(person.id), campaign["id"], "harbour lamp")["item_id"] == lamp["id"]
+        given = loaded_ability(registry, "rpg_core", "give_item")(registry, str(person.id), clerk["id"], made["item_id"])
+        assert given["quantity"] == 1
+        for who, args, status in ((other, ("Stolen seal",), (403, 404)), (person, ("   ",), (422,))):
+            try:
+                new(registry, str(who.id), campaign["id"], *args)
+            except HTTPException as error:
+                assert error.status_code in status, args
+            else:
+                raise AssertionError(args)
+
 
 class TestCampaignOverlays:
     """Operator, 2026-11-30: "Build the overlay". A campaign's overlay on one of its setting's canon

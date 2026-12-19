@@ -406,6 +406,17 @@ class RPGCoreExtension(AbstractStaticExtension):
         return find_items(model_registry, requester_id, campaign_id, text, limit).model_dump(mode="json")
 
     @classmethod
+    @ability("new_item")
+    def new_item(cls, model_registry: Any, requester_id: str, campaign_id: str, name: str, description: str = "") -> dict[str, Any]:
+        """A plain kind of item of the campaign's own, for a thing taken in play that find_items
+        has no kind for, named from the player's line (kind misc; no value, weight or rules):
+        {item_id, name, created}. The campaign's GM or SYSTEM only. A kind of that name the
+        campaign already sees is returned instead, created false. The item_id is give_item's."""
+        from zephyrex.extensions.rpg_core.Items import new_item  # type: ignore[import-not-found]
+
+        return new_item(model_registry, requester_id, campaign_id, name, description).model_dump(mode="json")
+
+    @classmethod
     @ability("drop_item")
     def drop_item(
         cls, model_registry: Any, requester_id: str, person_id: str, item_instance_id: str, quantity: Optional[int] = None, location_id: Optional[str] = None

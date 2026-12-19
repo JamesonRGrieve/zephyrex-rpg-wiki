@@ -586,6 +586,41 @@ def find_items(model_registry: Any, requester_id: str, campaign_id: str, text: s
     return ItemsFound(items=[one[2] for one in found[:limit]])
 
 
+class ItemMade(PlainModel):
+    item_id: str = Field(..., description="The kind of item: give_item's item_id")
+    name: str
+    created: bool = Field(..., description="False when the campaign already saw a kind of that name")
+
+
+def new_item(model_registry: Any, requester_id: str, campaign_id: str, name: str, description: str = "") -> ItemMade:
+    """A plain kind of item of the campaign's own, for a thing taken in play that no kind covers
+    (Zephyrex RPG, 2026-12-19: "pockets the brass customs seal" on a windowsill; find_items had no
+    kind, so the person never carried it). The campaign's GM or SYSTEM only. The name comes from the
+    player's line; kind misc, no value, weight or rules. A kind of that name the campaign already
+    sees (find_items' reach, the name matched whole, case and spacing aside) is returned instead of
+    a second one, with created false."""
+    from zephyrex.extensions.rpg_core.BLL_RPGCore import CampaignManager, _manager  # type: ignore[import-not-found]
+    from zephyrex.lib.Environment import env
+    from zephyrex.lib.RecordTarget import can_edit
+
+    plain = " ".join(str(name or "").split())
+    if not plain:
+        raise HTTPException(status_code=422, detail="name is the thing's name")
+    if str(requester_id) == str(env("SYSTEM_ID")):
+        CampaignManager.trusted(model_registry).get(id=campaign_id)
+    else:
+        _manager(model_registry, requester_id, CampaignManager).get(id=campaign_id)
+        if not can_edit(model_registry, requester_id, "campaign", campaign_id):
+            raise HTTPException(status_code=403, detail="Only the campaign's GM makes a kind of item")
+    wanted = plain.casefold()
+    for found in find_items(model_registry, requester_id, campaign_id, plain, FIND_LIMIT).items:
+        if " ".join(found.name.split()).casefold() == wanted:
+            return ItemMade(item_id=found.id, name=found.name, created=False)
+    told = " ".join(str(description or "").split()) or None
+    made = _manager(model_registry, requester_id, _item_manager()).create(name=plain, description=told, kind="misc", campaign_id=str(campaign_id))
+    return ItemMade(item_id=str(made.id), name=str(made.name), created=True)
+
+
 def _item_manager() -> Any:
     from zephyrex.extensions.world_inventory.BLL_WorldInventory import ItemManager  # type: ignore[import-not-found]
 
