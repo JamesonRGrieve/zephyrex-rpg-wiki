@@ -14,7 +14,8 @@ state is an equal value.
 A restore is ordinary updates, so it is itself a change and a later state taken after it holds the
 restored branch. It never deletes a record. It puts each holding back as it was: a holding made
 since is removed, one removed since is made again (as take_item and drop_item do), and an item
-instance made since is left existing, held by no one and lying nowhere. An instance gone since
+instance made since is left existing, held, carried and owned by no one of the campaign and lying
+nowhere. An instance gone since
 (spent, or merged into a stack) is made again with a new id: ``remade`` maps old to new. What it
 cannot put back is named in ``not_restored``: people, places, item kinds, dispositions, known facts,
 sightings, journals and moves made since stay. Restoring the same state twice changes nothing more.
@@ -249,7 +250,8 @@ def restore_state(model_registry: Any, requester_id: str, campaign_id: str, stat
 
     # Item instances: put back; one gone since is made again, or an instance an earlier restore made
     # for it (the same item and owner, not in the state) is taken for it, so restoring twice makes
-    # nothing twice; any other instance not in the state is left held by no one and lying nowhere.
+    # nothing twice; any other instance not in the state is left held by no one and lying nowhere
+    # (and owned by none of the campaign's people).
     instances = write("items")
     live_items = {str(row.id): row for row in rows["items"]}
     kept = {one["id"] for one in wanted["items"]}
@@ -275,9 +277,16 @@ def restore_state(model_registry: Any, requester_id: str, campaign_id: str, stat
                 changed.update(owner_person_id=one["owner_person_id"], owner_faction_id=one["owner_faction_id"])
             instances.update(id=str(row.id), **changed)
             restored["items"] += 1
+    # items_carried counts what a person owns that nothing holds and lies nowhere as theirs to
+    # carry, so one of the campaign's people stops owning it too: it exists, and no one has it.
+    people = {str(row.id) for row in rows["people"]}
     for item_id in spare:
-        if getattr(live_items[item_id], "location_id", None):
-            instances.update(id=item_id, location_id=None)
+        row = live_items[item_id]
+        changed = {"location_id": None} if getattr(row, "location_id", None) else {}
+        if str(getattr(row, "owner_person_id", None) or "") in people:
+            changed["owner_person_id"] = None
+        if changed:
+            instances.update(id=item_id, **changed)
             restored["items"] += 1
 
     # Holdings: exactly the state's. A holding still here is kept (or one made for the same instance
@@ -324,7 +333,7 @@ def restore_state(model_registry: Any, requester_id: str, campaign_id: str, stat
         "people": "made since; never deleted",
         "locations": "made since; never deleted",
         "items_kinds": "made since; never deleted",
-        "items": "not in the state (made since, or brought in since): kept, held by no one and lying nowhere",
+        "items": "not in the state (made since, or brought in since): kept, held by no one, owned by none of the campaign's people, lying nowhere",
         "dispositions": "made since; never deleted (the person's attitude may read from it)",
         "known_facts": "made since; never deleted (a name learned since stays known)",
         "sightings": "made since; never deleted (a person first seen since stays seen)",

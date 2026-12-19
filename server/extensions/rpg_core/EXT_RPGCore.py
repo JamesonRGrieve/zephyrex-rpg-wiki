@@ -433,7 +433,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         """Put the campaign's play state back as export_state gave it: {restored: {kind: n}, remade:
         {old item instance id: new}, not_restored: [{kind, ids, why}]}. Ordinary updates, never a
         record deleted; holdings are put back exactly, and an item instance not in the state is
-        left held by no one and lying nowhere. A state not export_state's for this campaign is
+        left held and owned by no one and lying nowhere. A state not export_state's for this campaign is
         refused (422) before anything is written. The campaign's GM or SYSTEM only."""
         from zephyrex.extensions.rpg_core.ForkState import restore_state  # type: ignore[import-not-found]
 

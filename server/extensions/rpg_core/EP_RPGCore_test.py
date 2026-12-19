@@ -2968,7 +2968,7 @@ class TestForkState:
         assert carried == {("Fork dagger", 1), ("Fork torch", 3)}
         assert call("items_at", inn["id"])["items"] == []
         seal_row = ItemInstanceManager.trusted(registry).get(id=taken)
-        assert seal_row.location_id is None  # kept, held by no one and lying nowhere
+        assert seal_row.location_id is None and seal_row.owner_person_id is None  # kept; no one has it
         assert call("current_attitudes", campaign["id"], [vey["id"]])[vey["id"]]["party"] == "friendly"
         assert HookManager.trusted(registry).get(id=hook["id"]).resolved_at is None
 
