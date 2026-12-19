@@ -417,7 +417,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         return new_item(model_registry, requester_id, campaign_id, name, description).model_dump(mode="json")
 
     @classmethod
-    @ability("export_state")
+    @ability("export_state", agent_invocable=False)
     def export_state(cls, model_registry: Any, requester_id: str, campaign_id: str) -> dict[str, Any]:
         """The campaign's play state as a value, for an in-chat fork to restore (Zephyrex RPG,
         2026-12-19): its clock; each of its people's place, death date and known_to_party; item
@@ -428,7 +428,7 @@ class RPGCoreExtension(AbstractStaticExtension):
         return export_state(model_registry, requester_id, campaign_id)
 
     @classmethod
-    @ability("restore_state")
+    @ability("restore_state", agent_invocable=False)
     def restore_state(cls, model_registry: Any, requester_id: str, campaign_id: str, state: dict[str, Any]) -> dict[str, Any]:
         """Put the campaign's play state back as export_state gave it: {restored: {kind: n}, remade:
         {old item instance id: new}, not_restored: [{kind, ids, why}]}. Ordinary updates, never a

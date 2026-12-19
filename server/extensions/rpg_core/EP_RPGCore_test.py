@@ -3147,11 +3147,12 @@ class TestPartySightings:
 def test_only_the_play_abilities_are_an_agents_to_call() -> None:
     """server-framework f50abdb5 keeps no name list of abilities agents may not call: each says so
     on its own @ability. The wiki's maintenance and registration abilities (imports, rebuilds,
-    clean-ups, hooks and the embedder, which take callables) are server code's alone."""
+    clean-ups, hooks and the embedder, which take callables) are server code's alone, and so is a
+    fork's state (Zephyrex RPG, 2026-12-19: rpg-ai restores it when a fork starts, never a model)."""
     from zephyrex.extensions.AbstractExtensionProvider import agent_invocable
     from zephyrex.extensions.rpg_core.EXT_RPGCore import RPGCoreExtension  # type: ignore[import-not-found]
 
     abilities = {info["name"]: method for method in vars(RPGCoreExtension).values() if (info := getattr(getattr(method, "__func__", method), "_ability_info", None))}
     hidden = {name for name, method in abilities.items() if not agent_invocable(getattr(method, "__func__", method))}
-    assert hidden == {"remove_orphaned_records", "import_book", "rebuild_lore_chunks", "rebuild_world_keys", "register_instantiate_hook", "register_remove_hook", "register_adopt_hook", "register_embedder"}
-    assert len(abilities) == 43
+    assert hidden == {"remove_orphaned_records", "import_book", "rebuild_lore_chunks", "rebuild_world_keys", "register_instantiate_hook", "register_remove_hook", "register_adopt_hook", "register_embedder", "export_state", "restore_state"}
+    assert len(abilities) == 46
