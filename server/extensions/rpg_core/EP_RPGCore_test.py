@@ -2424,7 +2424,7 @@ class TestUnnamedAndKnownNames:
         guard = _create(server, person, "person", name="Guard", kind="npc", campaign_id=scenario["id"])
         assert guard["weapons_carried_only"] is None
         for value in (True, False):
-            changed = server.put(f"/v1/person/{guard['id']}", json={"person": {"weapons_carried_only": value}}, headers=_headers(person))
+            changed = _put(server, person, "person", guard, weapons_carried_only=value)
             assert changed.status_code == 200, changed.text
             assert changed.json()["person"]["weapons_carried_only"] is value
         start = _start(server, person, scenario["id"])
