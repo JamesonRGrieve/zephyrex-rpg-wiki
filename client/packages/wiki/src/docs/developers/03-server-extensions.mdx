@@ -42,6 +42,10 @@ Under `/v1/campaign`: `/{id}/instantiate`, `/{id}/framing`, `/{id}/matching`, `/
 `/{id}/person`, `/{id}/fill_person`, `/{id}/elevate`, `/{id}/clock` and `/card_person`; under
 `/v1/setting`: `/{id}/pregen`; and `/v1/property_kit/{id}/apply` in `world_properties`.
 
+A start can be asked for again safely: give `instantiate.key`, a UUID of your own. The same scenario
+and key again answers the start already made, whether it is running, done or failed, and copies
+nothing twice. The same key on another scenario is a 409. To try a failed start again, use a new key.
+
 ## Hooks for other products
 
 An extension that keeps its own records per campaign registers an AFTER_INSTANTIATE callback

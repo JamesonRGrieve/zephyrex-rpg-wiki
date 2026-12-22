@@ -24,6 +24,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from datetime import datetime
 from typing import Any, Callable, ClassVar, Iterable, Optional, Type
 
@@ -116,6 +117,7 @@ from zephyrex.pydantic2.fastapi.types import RouteType
 # The framework's registry BaseModel, which it re-exports without declaring it.
 from zephyrex.pydantic2.registry import BaseModel  # type: ignore[attr-defined]
 from zephyrex.pydantic2.sqlalchemy import extension_model
+from zephyrex.pydantic2.sqlalchemy.indexes import TableIndex
 
 
 class SettingModel(
@@ -309,6 +311,7 @@ class CampaignModel(
 class CampaignStart(PlainModel):
     name: Optional[str] = Field(None, description="The playthrough's name; the scenario's when not given")
     pregens: Optional[list[str]] = Field(None, description="The setting's pregens (person ids) the party picked: each copied into the playthrough")
+    key: Optional[uuid.UUID] = Field(None, description="The caller's own key for this start: the same scenario and key again answers the start already made (409 for another scenario)")
 
 
 class CampaignStartEnvelope(PlainModel):
@@ -323,15 +326,19 @@ class CampaignStartModel(ApplicationModel.Optional, BackgroundJobMixinModel.Opti
 
     Manager: ClassVar[Type["CampaignStartManager"]] = None
     table_comment: ClassVar[str] = "A scenario being started in the background: state, progress, and the playthrough."
+    # One start per person and key, whichever process is asked (rows with no key don't clash).
+    table_indexes: ClassVar[tuple[TableIndex, ...]] = (TableIndex(name="ix_campaign_starts_creator_key", columns=("created_by_user_id", "start_key"), unique=True),)
 
     scenario_id: Optional[str] = Field(None, description="FK → campaigns.id; the scenario being started")
     campaign_id: Optional[str] = Field(None, description="FK → campaigns.id; the playthrough, once made")
     name: Optional[str] = Field(None, description="The playthrough's name as asked for")
     id_map: Optional[str] = Field(None, description="When done: each copied id → its copy's, as JSON text (also in result)")
+    start_key: Optional[str] = Field(None, description="The starter's own key for it, so a repeated request finds it; unique per person")
 
     class Create(BaseModel):
         scenario_id: str = Field(...)
         name: Optional[str] = None
+        start_key: Optional[str] = None
         state: Optional[str] = None
         done: Optional[int] = None
         total: Optional[int] = None
@@ -551,7 +558,7 @@ class CampaignManager(AbstractBLLManager, RouterMixin):
     )
     def instantiate_route(self, id: str, instantiate: CampaignStart) -> CampaignStartAccepted:
         start = CampaignStart.model_validate(instantiate)
-        return start_campaign(self.model_registry, str(self.requester.id), id, start.name, start.pregens or [])
+        return start_campaign(self.model_registry, str(self.requester.id), id, start.name, start.pregens or [], str(start.key) if start.key else None)
 
     @custom_route(
         method="POST",
@@ -4297,22 +4304,55 @@ def settle_stale_start(model_registry: Any, requester_id: str, row: Any) -> Any:
     return row
 
 
-def start_campaign(model_registry: Any, requester_id: str, source_campaign_id: str, name: Optional[str] = None, pregens: Optional[list[str]] = None) -> CampaignStartAccepted:
+def _start_already_made(model_registry: Any, requester_id: str, source_campaign_id: str, key: str) -> Optional[CampaignStartAccepted]:
+    """The start ``requester_id`` made with ``key``, as its row stands, or None; 409 when it was
+    another scenario's. Read as ROOT with the tombstones, as the unique index counts them."""
+    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
+
+    root = CampaignStartManager(requester_id=env("ROOT_ID"), model_registry=model_registry)
+    rows = root.list(filters=[FieldComparison(root.Model, "created_by_user_id", "eq", requester_id), FieldComparison(root.Model, "start_key", "eq", key)], include_deleted=True) or []
+    if not rows:
+        return None
+    if str(rows[0].scenario_id) != source_campaign_id:
+        raise HTTPException(status_code=409, detail="That key already started another scenario")
+    return CampaignStartAccepted(start=rows[0].model_dump(mode="json"))
+
+
+def start_campaign(
+    model_registry: Any, requester_id: str, source_campaign_id: str, name: Optional[str] = None, pregens: Optional[list[str]] = None, key: Optional[str] = None
+) -> CampaignStartAccepted:
     """instantiate_campaign in the background, under the requester: answered at once with the
     start (state running), its row updated at each step (and published to the scenario's room), and
     done with the playthrough and its id map, or failed (the copy undone) with why when the reason is
-    meant for the starter, and otherwise with the framework's generic message and log reference."""
+    meant for the starter, and otherwise with the framework's generic message and log reference.
+
+    With a ``key`` the request can be repeated (Zephyrex RPG, 2026-12-22: a gateway's 504 lost the
+    answer while the copy ran on): the same person, scenario and key again answers the start already
+    made, running, done or failed, and makes no second copy."""
     import json
 
+    from zephyrex.lib.DbIntegrity import CONFLICT, violation_of
     from zephyrex.lib.Logging import logger
     from zephyrex.logic.BackgroundJob import JobError, start_job
 
+    if key and (held := _start_already_made(model_registry, requester_id, source_campaign_id, key)):
+        return held
     # The scenario must be the requester's to read, and the pregens its setting's, before anything
     # starts (404, 422 otherwise).
     scenario = _manager(model_registry, requester_id, CampaignManager).get(id=source_campaign_id)
     _pregen_rows(model_registry, requester_id, getattr(scenario, "setting_id", None), pregens or [])
     starts = _manager(model_registry, requester_id, CampaignStartManager)
-    row = starts.create(scenario_id=source_campaign_id, name=name, state="running", done=0, total=len(START_STEPS), step=START_STEPS[0])
+    try:
+        row = starts.create(scenario_id=source_campaign_id, name=name, state="running", done=0, total=len(START_STEPS), step=START_STEPS[0], start_key=key)
+    except Exception as error:
+        # The same key at the same moment, here or in another process: the index let one in.
+        violation = violation_of(error) if key else None
+        if violation is None or violation.kind != CONFLICT:
+            raise
+        held = _start_already_made(model_registry, requester_id, source_campaign_id, str(key))
+        if held is None:
+            raise
+        return held
     start_id = str(row.id)
 
     def write(fields: dict[str, Any]) -> None:

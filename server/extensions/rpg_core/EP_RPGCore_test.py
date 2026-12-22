@@ -3161,6 +3161,74 @@ class TestCampaignOverlays:
         assert len(overlays(registry, str(person.id), scenario["id"])["overlays"]) == 1
 
 
+class TestRepeatedStart:
+    """Zephyrex RPG, 2026-12-22: a gateway's 504 lost the answer to a start while its copy ran on, so
+    the app said "not started" and the playthrough stayed unopened. A key makes the POST repeatable."""
+
+    def test_the_same_key_answers_the_start_already_made(self, server: TestClient, person: Any, other: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        import time
+        import uuid
+
+        from zephyrex.extensions.rpg_core import BLL_RPGCore  # type: ignore[import-not-found]
+
+        def ask(user: Any, scenario_id: str, key: Any) -> Any:
+            return server.post(f"/v1/campaign/{scenario_id}/instantiate", json={"instantiate": {"name": "Kept Run", "key": key}}, headers=_headers(user))
+
+        def ended(user: Any, start: dict[str, Any]) -> dict[str, Any]:
+            deadline = time.monotonic() + 60
+            while start["state"] == "running":
+                assert time.monotonic() < deadline, start
+                time.sleep(0.5)
+                start = server.get(f"/v1/campaign_start/{start['id']}", headers=_headers(user)).json()["campaign_start"]
+            return start
+
+        def runs(user: Any, scenario_id: str) -> int:
+            return len(_rows(server.get(f"/v1/campaign?scenario_id={scenario_id}", headers=_headers(user)).json()))
+
+        scenario = _create(server, person, "campaign", name="Repeated Scenario", is_scenario=True)
+        second = _create(server, person, "campaign", name="Another Scenario", is_scenario=True)
+        key = str(uuid.uuid4())
+        first = ask(person, scenario["id"], key)
+        assert first.status_code == 202, first.text
+        start = first.json()["start"]
+        # Asked again while it may still run, and once done (in capitals, the same UUID): the one start.
+        assert ask(person, scenario["id"], key).json()["start"]["id"] == start["id"]
+        done = ended(person, start)
+        assert done["state"] == "done", done
+        again = ask(person, scenario["id"], key.upper())
+        assert again.status_code == 202, again.text
+        assert {name: again.json()["start"][name] for name in ("id", "state", "campaign_id")} == {"id": start["id"], "state": "done", "campaign_id": done["campaign_id"]}
+        assert runs(person, scenario["id"]) == 1
+        # Two at the same moment: neither sees the other's row first, and the index lets one in.
+        looked = BLL_RPGCore._start_already_made
+        seen: list[Any] = []
+
+        def blind_once(*args: Any) -> Any:
+            seen.append(args)
+            return None if len(seen) == 1 else looked(*args)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(BLL_RPGCore, "_start_already_made", blind_once)
+            raced = ask(person, scenario["id"], key)
+        assert raced.status_code == 202, raced.text
+        assert (raced.json()["start"]["id"], len(seen), runs(person, scenario["id"])) == (start["id"], 2, 1)
+        # A failed start is answered as failed: a new try takes a new key.
+        starts = BLL_RPGCore._manager(server.app.state.model_registry, str(person.id), BLL_RPGCore.CampaignStartManager)  # type: ignore[attr-defined]
+        failed_key = str(uuid.uuid4())
+        failed = starts.create(scenario_id=scenario["id"], state="failed", done=0, total=13, start_key=failed_key)
+        answered = ask(person, scenario["id"], failed_key).json()["start"]
+        assert (answered["id"], answered["state"]) == (str(failed.id), "failed")
+        # The key is one scenario's, and one person's; it is a UUID; and none is none.
+        assert ask(person, second["id"], key).status_code == 409
+        assert ask(person, scenario["id"], "again").status_code == 422
+        theirs = _create(server, other, "campaign", name="Their Scenario", is_scenario=True)
+        their_start = ask(other, theirs["id"], key)
+        assert their_start.status_code == 202 and their_start.json()["start"]["id"] != start["id"], their_start.text
+        assert ended(other, their_start.json()["start"])["state"] == "done"
+        unkeyed = [ended(person, ask(person, scenario["id"], None).json()["start"]) for _ in range(2)]
+        assert len({one["campaign_id"] for one in unkeyed}) == 2 and runs(person, scenario["id"]) == 3
+
+
 class TestStalledStart:
     """Zephyrex RPG, 2026-12-03: nine starts at once starved two workers past their health check;
     the supervisor killed them, and a start whose copy died with its worker stayed "running"."""

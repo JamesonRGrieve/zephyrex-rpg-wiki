@@ -11,7 +11,7 @@
  * transaction does it.
  */
 import type { Prisma } from '@prisma/client';
-import { apiErrorResponse, localOwner, notFound, parseBody, readJsonObject, toDto } from '@zephyrex/lite';
+import { ApiError, apiErrorResponse, localOwner, notFound, parseBody, readJsonObject, STATUS, toDto } from '@zephyrex/lite';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -160,7 +160,7 @@ export async function instantiateCampaign(
   });
 }
 
-const start = z.object({ name: z.string().trim().min(1).nullish(), pregens: z.array(z.string()).nullish() });
+const start = z.object({ name: z.string().trim().min(1).nullish(), pregens: z.array(z.string()).nullish(), key: z.string().uuid().nullish() });
 
 /** A start, as the server's campaign_start rows: lite's copy is one quick transaction, so a start
  * is done (or failed) before it's answered; kept in this process for GET /v1/campaign_start/{id}. */
@@ -174,36 +174,66 @@ export interface CampaignStartRow {
   total: number;
   step: string;
   id_map: string | null;
+  start_key: string | null;
   error: string | null;
 }
 /** The server's START_STEPS count (rpg_core), so both editions report the same total. */
 const START_STEPS = 13;
 const starts = new Map<string, { ownerId: string; row: CampaignStartRow }>();
+/** The starts made with the caller's own key, by owner and key, from the moment each is asked for: the
+ * same scenario and key again answers that start, as the server's does (kept, like `starts`, in this
+ * process). One that failed made no start, so its key is free again. */
+const keyed = new Map<string, { scenarioId: string; made: Promise<CampaignStartRow> }>();
 
-/** POST /v1/campaign/{id}/instantiate {"instantiate": {name?}} → 202 {start}, as the server answers
+async function startScenario(ownerId: string, scenarioId: string, input: z.infer<typeof start>, key: string | null): Promise<CampaignStartRow> {
+  const { campaign, idMap } = await instantiateCampaign(ownerId, scenarioId, input.name ?? null, input.pregens ?? []);
+  // The app's own part of a start (rpg-ai's campaign frame), once the copy has committed.
+  await afterInstantiate({ ownerId, sourceCampaignId: scenarioId, newCampaignId: campaign.id, idMap });
+  const row: CampaignStartRow = {
+    id: crypto.randomUUID(),
+    scenario_id: scenarioId,
+    campaign_id: toDto(campaigns, campaign).id as string,
+    name: input.name ?? null,
+    state: 'done',
+    done: START_STEPS,
+    total: START_STEPS,
+    step: 'done',
+    id_map: JSON.stringify(idMap),
+    start_key: key,
+    error: null,
+  };
+  starts.set(row.id, { ownerId, row });
+  return row;
+}
+
+/** startScenario, or the start its key already made; 409 when that was another scenario's. */
+export async function startOnce(ownerId: string, scenarioId: string, input: z.infer<typeof start>): Promise<CampaignStartRow> {
+  const key = input.key?.toLowerCase() ?? null;
+  if (key === null) return startScenario(ownerId, scenarioId, input, null);
+  const slot = `${ownerId} ${key}`;
+  const held = keyed.get(slot);
+  if (held !== undefined) {
+    if (held.scenarioId !== scenarioId) throw new ApiError(STATUS.CONFLICT, 'That key already started another scenario');
+    return held.made;
+  }
+  const made = startScenario(ownerId, scenarioId, input, key);
+  keyed.set(slot, { scenarioId, made });
+  try {
+    return await made;
+  } catch (error) {
+    keyed.delete(slot);
+    throw error;
+  }
+}
+
+/** POST /v1/campaign/{id}/instantiate {"instantiate": {name?, pregens?, key?}} → 202 {start}, as the server answers
  * (there, the copy runs on in the background); GET /v1/campaign_start/{id} has the result. */
 export async function campaignInstantiatePost(request: NextRequest, context: Context): Promise<NextResponse> {
   try {
     const owner = localOwner(request);
     const id = (await context.params).id ?? '';
     const input = parseBody(start, await readJsonObject(request), 'instantiate');
-    const { campaign, idMap } = await instantiateCampaign(owner.id, id, input.name ?? null, input.pregens ?? []);
-    // The app's own part of a start (rpg-ai's campaign frame), once the copy has committed.
-    await afterInstantiate({ ownerId: owner.id, sourceCampaignId: id, newCampaignId: campaign.id, idMap });
-    const row: CampaignStartRow = {
-      id: crypto.randomUUID(),
-      scenario_id: id,
-      campaign_id: toDto(campaigns, campaign).id as string,
-      name: input.name ?? null,
-      state: 'done',
-      done: START_STEPS,
-      total: START_STEPS,
-      step: 'done',
-      id_map: JSON.stringify(idMap),
-      error: null,
-    };
-    starts.set(row.id, { ownerId: owner.id, row });
-    return NextResponse.json({ start: row }, { status: 202 });
+    return NextResponse.json({ start: await startOnce(owner.id, id, input) }, { status: 202 });
   } catch (error) {
     return apiErrorResponse(error);
   }
