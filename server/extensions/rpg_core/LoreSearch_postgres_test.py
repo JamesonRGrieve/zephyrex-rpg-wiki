@@ -22,7 +22,7 @@ ROWS = (
     ("brannoc", "Brannoc Two-Fists", "A dockhand paid to start a brawl.", "run"),
     ("tavern", "The Leaning Lantern", "A harbour tavern of crooked beams.", "run"),
     ("ledger", "The Ledger", "Lists every harbour debt.", "run"),
-    ("canon", "The Lighthouse", "Its keeper hoards lanterns.", None),
+    ("canon", "The Lighthouse", "Its keeper counts harbour boats: harbour pilots, harbour tugs.", None),
     ("other", "Brannoc Two-Fists", "A dockhand of the harbour tavern.", "another run"),
 )
 TURN = "She sets her cup down and listens to the rain on the shutters for a while. " * 3 + "The dockhand from the harbour glares at her."
@@ -83,13 +83,14 @@ def test_a_turns_text_finds_passages_by_its_longest_words(session: Any) -> None:
     """Every word joined by AND, a turn's text could match nothing (Zephyrex RPG, 2026-12-22)."""
     assert len(TURN) > SHORT_QUERY
     rankings, methods = _searched(session, TURN)
-    assert set(rankings["text"]) == {"brannoc", "tavern", "ledger"}
+    # The campaign's own first, however well the setting's canon matches.
+    assert set(rankings["text"]) == {"brannoc", "tavern", "ledger", "canon"} and rankings["text"][-1] == "canon"
     assert "trigram" not in rankings and methods["trigram"].startswith("skipped:")
 
 
 def test_a_short_text_wants_every_word_then_any(session: Any) -> None:
     assert _searched(session, "harbour tavern")[0]["text"] == ["tavern"]
-    assert set(_searched(session, "harbour zeppelin")[0]["text"]) == {"tavern", "ledger"}
+    assert set(_searched(session, "harbour zeppelin")[0]["text"]) == {"tavern", "ledger", "canon"}
     assert _searched(session, "zeppelin")[0]["text"] == []
     # Nothing but short words is no search, not an error.
     assert _searched(session, "is it so?")[0]["text"] == []

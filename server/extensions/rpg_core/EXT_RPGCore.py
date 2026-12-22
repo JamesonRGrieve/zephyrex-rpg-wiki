@@ -531,9 +531,10 @@ class RPGCoreExtension(AbstractStaticExtension):
         """The campaign's lore passages for a text, best first, to ``k`` and ``token_budget``: the
         records the text names first, then full-text, trigram and vector ranks fused (RRF). With a
         long text, ``focus`` is what those three read instead (its last line or two; at most 200
-        characters for the trigram, which finds a misspelt name).
+        characters for the trigram, which finds a misspelt name), and the setting's plain items
+        come last. gm_only: the record is kept to the GM, never for a character's prompt.
         {passages: [{id, record_id, record_type, name, path, text, tokens, source, page, score,
-        ranks}], methods: {exact, text, trigram, vector: used | basic | skipped: why | unavailable: why}}."""
+        gm_only, ranks}], methods: {exact, text, trigram, vector: used | basic | skipped: why | unavailable: why}}."""
         from zephyrex.extensions.rpg_core.LoreSearch import lore_search  # type: ignore[import-not-found]
 
         return lore_search(model_registry, requester_id, campaign_id, text, k, token_budget, kinds, tags, include_setting, focus).model_dump(mode="json")

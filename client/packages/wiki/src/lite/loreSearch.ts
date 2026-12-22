@@ -35,7 +35,7 @@ import {
 } from './loreStore';
 import { WORLD_ENTITY_KINDS, type WorldEntityKind } from './worldEntities';
 import { eraExcluded } from './eras';
-import { matchedEntities } from './worldEntityRoute';
+import { matchedEntities, secretsOf } from './worldEntityRoute';
 
 export const EMBED_BATCH = 16;
 
@@ -186,6 +186,7 @@ export async function campaignLoreSearchPost(request: NextRequest, context: { pa
     const otherEra = new Set(input.include_setting ? await eraExcluded(owner.id, campaign.id) : []);
     const ranks = Object.fromEntries(Object.entries({ exact, ...rankings }).map(([name, ids]) => [name, new Map(ids.map((id, index) => [id, index + 1]))]));
     const rows = chunksById(store, fused.slice(0, input.k * 3).map(([id]) => id));
+    const secret = await secretsOf([...new Set([...rows.values()].map((row) => row.target_entity_id))]);
     const ordered = fused
       .filter(([id]) => rows.has(id) && !otherEra.has(rows.get(id)!.target_entity_id))
       .map(([id, score]) => {
@@ -201,6 +202,7 @@ export async function campaignLoreSearchPost(request: NextRequest, context: { pa
           source: row.source,
           page: row.page,
           score,
+          gm_only: secret.has(`${row.target_entity_type}:${row.target_entity_id}`),
           ranks: Object.fromEntries(Object.entries(ranks).flatMap(([name, held]) => (held.has(id) ? [[name, held.get(id)!]] : []))),
         };
       });

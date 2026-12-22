@@ -1741,6 +1741,39 @@ class TestLoreFocus:
         got = LoreSearch.lore_search(registry, str(person.id), campaign["id"], text)
         assert got.methods["vector"].startswith("skipped:") and asked == []
 
+    def test_a_turn_gets_the_storys_records_before_the_settings_items(self, server: TestClient, person: Any) -> None:
+        """Zephyrex RPG, 2026-12-22: "Lamp" and "Longsword +1" took the places of what lay under the
+        floor being searched, a record's bare name took others, and nothing said a passage was the GM's."""
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+
+        setting = _create(server, person, "setting", name="Undercroft Setting")
+        campaign = _create(server, person, "campaign", name="Undercroft", setting_id=setting["id"])
+        canon = {"setting_id": setting["id"], "kind": "misc"}
+        own = {"campaign_id": campaign["id"]}
+        under = _create(server, person, "location", name="The Old Library Undercroft", description="A loose stone in the strongroom opens onto it.", **own)
+        for name in ("The Undercroft Again", "The Undercroft Thrice"):
+            _create(server, person, "location", name=name, description="A loose stone in the strongroom opens onto it.", **own)
+        _create(server, person, "person", name="Garrow Venn", kind="npc", **own)
+        _create(server, person, "item", name="Lamp", description="Burns six hours.", **canon)
+        _create(server, person, "item", name="Skeleton Pick", description="Opens any strongroom.", **canon)
+        marked = server.post(
+            "/v1/record_metadata",
+            json={"record_metadata": {"target_entity_type": "location", "target_entity_id": under["id"], "key": "GM only", "value": "true", "value_type": "boolean", "is_private": True}},
+            headers=_headers(person),
+        )
+        assert marked.status_code == 201, marked.text
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        search = loaded_ability(registry, "rpg_core", "lore_search")
+        assert search is not None
+        turn = "Garrow Venn lifts the lamp and waits by the door. " * 5 + "In the Old Library Undercroft's shadow she tries each stone."
+        told = search(registry, str(person.id), campaign["id"], "The Old Library Undercroft. " + turn, focus="She searches the strongroom")["passages"]
+        # The GM's own, then one open telling of the same text, then the item the turn names.
+        assert (told[0]["name"], told[-1]["name"]) == ("The Old Library Undercroft", "Lamp")
+        assert [one["gm_only"] for one in told] == [True, False, False] and told[1]["name"].startswith("The Undercroft")
+        # A typed search still finds them all.
+        typed = {one["name"] for one in search(registry, str(person.id), campaign["id"], "strongroom")["passages"]}
+        assert typed == {"The Old Library Undercroft", "The Undercroft Again", "The Undercroft Thrice", "Skeleton Pick"}
+
 
 class TestWhereTheyAre:
     """Parity: who's present in a scene is who's at its place or inside it."""

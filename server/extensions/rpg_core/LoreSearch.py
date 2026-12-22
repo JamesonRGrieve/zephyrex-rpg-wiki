@@ -11,7 +11,10 @@ the hooks that keep world_keys. lore_search ranks a campaign's passages four way
 - vector: cosine distance to the text's embedding (pgvector, nomic-embed-text-v1.5), when any
   passage in scope has one.
 
-A caller with a long text (a turn's) may give the last three a shorter one, ``focus``.
+A caller with a long text (a turn's) may give the last three a shorter one, ``focus``. For a long
+text the story's own records come before the setting's plain items (a turn that says "lamp" is
+seldom about the compendium's Lamp), and a passage that is only its record's name, or another's text
+again, is left out.
 
 Scope: the campaign's own, its scenario's, and its setting's canon of no game system or the
 campaign's. What the requester may not see (another's, GM-only to a player) is dropped through
@@ -44,6 +47,9 @@ RANK_DEPTH = 60
 # passage holds every word.
 SHORT_QUERY = 200
 QUERY_WORDS = 8
+# The setting's own items (the compendium's equipment), left out of a turn's text, trigram and vector
+# rankings; one the turn names still comes, last (Zephyrex RPG, 2026-12-22).
+NOT_EQUIPMENT = " AND NOT (campaign_id IS NULL AND target_entity_type = 'item')"
 ID_BATCH = 500
 
 Embed = Callable[[list[str]], list[list[float]]]
@@ -335,6 +341,7 @@ class LorePassage(PlainModel):
     source: Optional[str] = None
     page: Optional[int] = None
     score: float
+    gm_only: bool = Field(False, description="Its record is kept to the GM: never a player's or a character's prompt (a book's pages never are)")
     ranks: dict[str, int] = Field(..., description="Its rank by each method that found it, from 1")
 
 
@@ -371,13 +378,29 @@ def _long_words(query: str) -> list[str]:
     return sorted({word for word in normalised(query).split() if len(word) > 3}, key=lambda word: (-len(word), word))[:QUERY_WORDS]
 
 
-def _full_text(session: Any, base: str, params: dict[str, Any], query: str) -> list[str]:
+def _full_text(session: Any, base: str, params: dict[str, Any], query: str, own_first: bool = False) -> list[str]:
+    """The passages matching a websearch query, best first; ``own_first`` puts every campaign's own
+    before the setting's canon."""
+    own = "(campaign_id IS NULL), " if own_first else ""
     return _ranked(
         session,
         f"SELECT id {base} AND tsv @@ websearch_to_tsquery('english', rpg_unaccent(:q)) "
-        f"ORDER BY ts_rank(tsv, websearch_to_tsquery('english', rpg_unaccent(:q))) DESC, id LIMIT {RANK_DEPTH}",
+        f"ORDER BY {own}ts_rank(tsv, websearch_to_tsquery('english', rpg_unaccent(:q))) DESC, id LIMIT {RANK_DEPTH}",
         {**params, "q": query},
     )
+
+
+def _telling(passages: list["LorePassage"]) -> list["LorePassage"]:
+    """The passages that say something, each text once: never only the record's name. A text both
+    kept to the GM and open to all stays twice, so dropping the GM's leaves the open one."""
+    told: set[tuple[str, bool]] = set()
+    kept: list[LorePassage] = []
+    for passage in passages:
+        said = " ".join(passage.text.split()).casefold()
+        if said and said != " ".join(passage.name.split()).casefold() and (said, passage.gm_only) not in told:
+            told.add((said, passage.gm_only))
+            kept.append(passage)
+    return kept
 
 
 def _any_embedded(session: Any, base: str, params: dict[str, Any]) -> bool:
@@ -392,7 +415,7 @@ def _text_ranked(session: Any, base: str, params: dict[str, Any], query: str, ra
         short = len(query) <= SHORT_QUERY
         found = _full_text(session, base, params, query) if short else []
         words = _long_words(query)
-        rankings["text"] = found or (_full_text(session, base, params, " or ".join(words)) if words else [])
+        rankings["text"] = found or (_full_text(session, base, params, " or ".join(words), own_first=True) if words else [])
         methods["text"] = "used"
         if short:
             rankings["trigram"] = _ranked(session, f"SELECT id {base} AND :q %> name ORDER BY word_similarity(name, :q) DESC, id LIMIT {RANK_DEPTH}", {**params, "q": query})
@@ -432,7 +455,7 @@ def lore_search(
     ``focus`` is what the text, trigram and vector rankings read instead of ``query`` (a turn's last
     line or two); the records ``query`` names still come first."""
     from zephyrex.logic.AbstractLogicManager.models import FieldComparison
-    from zephyrex.extensions.rpg_core.BLL_RPGCore import CampaignManager, _manager, era_excluded, visible_record_ids, world_entities_matching  # type: ignore[import-not-found]
+    from zephyrex.extensions.rpg_core.BLL_RPGCore import CampaignManager, _gm_only, _manager, era_excluded, visible_record_ids, world_entities_matching  # type: ignore[import-not-found]
 
     campaign = _manager(model_registry, requester_id, CampaignManager).get(id=campaign_id)
     excluded = era_excluded(model_registry, requester_id, campaign_id) if include_setting else frozenset()
@@ -449,13 +472,17 @@ def lore_search(
     named = world_entities_matching(model_registry, requester_id, campaign_id, query, limit=k, include_setting=include_setting, tags=tags, excluded=excluded)
     order = [entity.id for entity in named.world_entities]
     exact: list[str] = []
+    equipment: set[str] = set()
     if order:
-        first = {
-            str(row.target_entity_id): str(row.id)
-            for row in chunks.list(filters=[FieldComparison(chunks.Model, "target_entity_id", "in", order), FieldComparison(chunks.Model, "position", "eq", 0)]) or []
-        }
+        firsts = chunks.list(filters=[FieldComparison(chunks.Model, "target_entity_id", "in", order), FieldComparison(chunks.Model, "position", "eq", 0)]) or []
+        first = {str(row.target_entity_id): str(row.id) for row in firsts}
         exact = [first[one] for one in order if one in first]
+        equipment = {str(row.id) for row in firsts if not row.campaign_id and row.target_entity_type == "item"}
     methods["exact"] = "used"
+    # A turn's text, not a typed search or one for some kinds: the setting's items give way.
+    story = len(query) > SHORT_QUERY and not kinds
+    if story:
+        base += NOT_EQUIPMENT
 
     ranked = (focus or "").strip() or query
     with chunks.read_session() as session:
@@ -482,7 +509,8 @@ def lore_search(
             logger.warning(f"lore_search: the embedder failed: {error}")
             methods["vector"] = f"unavailable: the embedder failed ({str(error).splitlines()[0][:200]})"
 
-    fused = fuse(rankings, exact)
+    last = [one for one in exact if story and one in equipment]
+    fused = fuse(rankings, [one for one in exact if one not in last]) + [(one, 0.0) for one in last]
     ranks = {name: {one: index for index, one in enumerate(ids, start=1)} for name, ids in {"exact": exact, **rankings}.items()}
     ids = [one for one, _score in fused][: max(k * 3, k)]
     rows = {str(row.id): row for row in chunks.list(filters=[FieldComparison(chunks.Model, "id", "in", ids)]) or []} if ids else {}
@@ -492,6 +520,7 @@ def lore_search(
         if row.target_entity_type != BOOK:
             records.setdefault(str(row.target_entity_type), set()).add(str(row.target_entity_id))
     visible = visible_record_ids(model_registry, requester_id, records)
+    secret = _gm_only(model_registry, sorted(visible))
     ordered = [
         LorePassage(
             id=one,
@@ -504,6 +533,7 @@ def lore_search(
             source=rows[one].source,
             page=rows[one].page,
             score=score,
+            gm_only=(str(rows[one].target_entity_type), str(rows[one].target_entity_id)) in secret,
             ranks={name: found_ranks[one] for name, found_ranks in ranks.items() if one in found_ranks},
         )
         for one, score in fused
@@ -513,5 +543,7 @@ def lore_search(
         and (rows[one].target_entity_type == BOOK or str(rows[one].target_entity_id) in visible)
         and str(rows[one].target_entity_id) not in excluded
     ]
+    if story:
+        ordered = _telling(ordered)
     packed = [LorePassage.model_validate(one) for one in pack([passage.model_dump() for passage in ordered], token_budget)][:k]
     return LoreSearched(passages=packed, methods=methods)

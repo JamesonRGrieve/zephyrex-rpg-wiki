@@ -70,7 +70,7 @@ async function withSecrecy<T extends { id: string; kind: string; gm_only: boolea
 }
 
 /** The GM-only marks of these records (their private "GM only" property is "true"). */
-async function secretsOf(ids: readonly string[]): Promise<Set<string>> {
+export async function secretsOf(ids: readonly string[]): Promise<Set<string>> {
   if (ids.length === 0) return new Set();
   const rows = await prisma.recordMetadata.findMany({
     where: { key: GM_ONLY_PROPERTY, targetEntityId: { in: [...ids] } },
