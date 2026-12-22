@@ -80,7 +80,7 @@ READ = {
     "race", "faction", "location", "relations", "parent_location", "parent", "parent_hook", "depends_on",
     "initial_build", "canonical_sheet", "stat_block",
     "holder", "quantity", "session_number", "session_date", "maps", "keywords", "voice", "provenance", "source", "image", "picture", "system", "editions", "starting_level", "starting_level_max", "map", "map_grid", "description",
-    "unnamed_as", "known", "invariants", "carries", "start_location", "loot", "owner", "base_item",
+    "unnamed_as", "known", "weapons_carried_only", "invariants", "carries", "start_location", "loot", "owner", "base_item",
     *PROPERTIES,
     *(one for fields in KIND_FIELDS.values() for one in fields),
 }
@@ -865,6 +865,17 @@ class Importer:
                 fields["known_to_party"] = False
             if known and known != "party":
                 self.report.unread.setdefault(placed.note.path, []).append(f"known: {known} (only party is read)")
+        if kind == "person":
+            # In combat, only the weapons they carry (operator, 2026-12-22: a fists-only fight). The
+            # vault is the source, as for known: a note without it clears a record that holds it.
+            carried_only = meta.get("weapons_carried_only")
+            if carried_only is True:
+                fields["weapons_carried_only"] = True
+            elif carried_only is None or carried_only is False:
+                if placed.record.get("weapons_carried_only"):
+                    fields["weapons_carried_only"] = False
+            else:
+                self.report.unread.setdefault(placed.note.path, []).append(f"weapons_carried_only: {carried_only} (only true or false is read)")
         if kind == "person" and _text(meta.get("unnamed_as")):
             # How they read to a party that doesn't know their name (operator, 2026-11-25).
             try:

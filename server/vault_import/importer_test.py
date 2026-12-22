@@ -505,6 +505,34 @@ def test_a_note_that_drops_known_party_clears_it_on_the_record(api: Api, tmp_pat
     assert "person Ysolde" in Importer(api, setting_slug=api.fantasy).run(read_vault(tmp_path)).unchanged  # type: ignore[attr-defined]
 
 
+def test_a_notes_weapons_carried_only_is_the_records(api: Api, tmp_path: Path) -> None:
+    """Zephyrex RPG, 2026-12-22, for The Tavern Start's fists-only brawl: weapons_carried_only: true
+    on a person's note sets it on the record. A value that is neither true nor false is reported and
+    changes nothing; without the key it is cleared, and a second run then changes nothing."""
+    note = tmp_path / "Characters" / "Brannoc.md"
+    note.parent.mkdir()
+    head = "---\nentity_type: person\nkind: npc\nname: Brannoc\ncampaign: Fists Only\n"
+
+    def imported(key: str) -> Any:
+        note.write_text(head + key + "---\nA dockhand.\n", encoding="utf-8")
+        report = Importer(api, setting_slug=api.fantasy).run(read_vault(tmp_path))  # type: ignore[attr-defined]
+        assert report.refused == [], report.refused
+        return report
+
+    def held() -> Any:
+        [scenario] = [row for row in api.list("campaign") if row["name"] == "Fists Only"]
+        return _one(api, "person", scenario["id"], "Brannoc").get("weapons_carried_only")
+
+    assert not any("weapons_carried_only" in one for ones in imported("weapons_carried_only: true\n").unread.values() for one in ones)
+    assert held() is True
+    odd = imported("weapons_carried_only: fists\n")
+    assert any("weapons_carried_only: fists" in one for ones in odd.unread.values() for one in ones), odd.unread
+    assert held() is True
+    assert "person Brannoc" in imported("").updated
+    assert not held()
+    assert "person Brannoc" in imported("").unchanged
+
+
 def test_a_framing_notes_starting_level_is_set_where_the_back_end_keeps_it() -> None:
     """Zephyrex RPG, 2026-11-25: a fresh import should be playable as imported. A framing note's
     starting_level: sets the campaign's (VTT's field) where the campaign carries it; a campaign
