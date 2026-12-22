@@ -1711,6 +1711,37 @@ class TestRelevanceRead:
             assert read & set(made.values()) == wanted
 
 
+class TestLoreFocus:
+    """Zephyrex RPG, 2026-12-22: a turn's whole text names the records, its last line ranks the rest."""
+
+    def test_the_text_names_and_the_focus_ranks(self, server: TestClient, person: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+        from zephyrex.extensions.rpg_core import LoreSearch  # type: ignore[import-not-found]
+
+        campaign = _create(server, person, "campaign", name="Lore Focus")
+        for name, description in (("Perrin Vale", "Mends nets."), ("The Old Mill", "Its waterwheel turns by night."), ("The Chapel", "Its bellringer is deaf.")):
+            _create(server, person, "location", name=name, description=description, campaign_id=campaign["id"])
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        search = loaded_ability(registry, "rpg_core", "lore_search")
+        assert search is not None
+        text = "Perrin Vale spoke of a bellringer. Then he fell silent."
+        found = lambda **more: {one["name"] for one in search(registry, str(person.id), campaign["id"], text, **more)["passages"]}  # noqa: E731
+        assert found() == {"Perrin Vale", "The Chapel"}
+        assert found(focus="What turns the waterwheel?") == {"Perrin Vale", "The Old Mill"}
+        assert found(focus="  ") == found()
+        posted = server.post(f"/v1/campaign/{campaign['id']}/lore_search", json={"lore_search": {"text": text, "focus": "the waterwheel"}}, headers=_headers(person))
+        assert posted.status_code == 200, posted.text
+        assert {one["name"] for one in posted.json()["passages"]} == {"Perrin Vale", "The Old Mill"}
+
+        # With nothing in scope embedded, the text is never sent to the embedder.
+        asked: list[list[str]] = []
+        monkeypatch.setattr(LoreSearch, "embedder", lambda: (lambda texts: asked.append(texts) or [[0.0] * 768], "test"))
+        monkeypatch.setattr(LoreSearch, "_text_ranked", lambda *_args: {"tsv", "embedding"})
+        monkeypatch.setattr(LoreSearch, "_any_embedded", lambda *_args: False)
+        got = LoreSearch.lore_search(registry, str(person.id), campaign["id"], text)
+        assert got.methods["vector"].startswith("skipped:") and asked == []
+
+
 class TestWhereTheyAre:
     """Parity: who's present in a scene is who's at its place or inside it."""
 

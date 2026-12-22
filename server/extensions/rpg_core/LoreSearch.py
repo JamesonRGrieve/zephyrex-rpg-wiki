@@ -5,9 +5,13 @@ the hooks that keep world_keys. lore_search ranks a campaign's passages four way
 (wiki_shared/LoreIndex.py, contract/lore-index-cases.json):
 
 - exact: the records world_entities_matching names, always first;
-- text: Postgres full text (tsv), else the passages sharing the most of the text's words;
-- trigram: the record names similar to part of the text (pg_trgm);
-- vector: cosine distance to the text's embedding (pgvector, nomic-embed-text-v1.5).
+- text: Postgres full text (tsv): every word of a short text, else any of its longest words;
+  without it, the passages sharing the most of the text's words;
+- trigram: the record names similar to part of a short text (pg_trgm), for a misspelt name;
+- vector: cosine distance to the text's embedding (pgvector, nomic-embed-text-v1.5), when any
+  passage in scope has one.
+
+A caller with a long text (a turn's) may give the last three a shorter one, ``focus``.
 
 Scope: the campaign's own, its scenario's, and its setting's canon of no game system or the
 campaign's. What the requester may not see (another's, GM-only to a player) is dropped through
@@ -35,6 +39,11 @@ from zephyrex.logic.AbstractService import AbstractService
 
 EMBED_BATCH = 16
 RANK_DEPTH = 60
+# A typed search, or a line or two of a turn. Past it, a trigram match compares every name in scope
+# with the whole text (3 s for a turn's 3,135 characters on dev; Zephyrex RPG, 2026-12-22), and no
+# passage holds every word.
+SHORT_QUERY = 200
+QUERY_WORDS = 8
 ID_BATCH = 500
 
 Embed = Callable[[list[str]], list[list[float]]]
@@ -308,6 +317,7 @@ class LoreSearchAsk(PlainModel):
     kinds: Optional[list[str]] = Field(None, description="Only these record types (location, person, faction, item, journal)")
     tags: Optional[list[str]] = Field(None, description="Exact hits only with any of these tags")
     include_setting: bool = Field(True, description="The setting's canon too")
+    focus: Optional[str] = Field(None, max_length=20000, description="What the text, trigram and vector rankings read instead of text (a turn's last line or two)")
 
 
 class LoreSearchEnvelope(PlainModel):
@@ -330,7 +340,7 @@ class LorePassage(PlainModel):
 
 class LoreSearched(PlainModel):
     passages: list[LorePassage]
-    methods: dict[str, str] = Field(..., description="Each method: used, basic, or unavailable and why")
+    methods: dict[str, str] = Field(..., description="Each method: used, basic, or skipped or unavailable and why")
 
 
 def _scope(campaign: Any, include_setting: bool) -> tuple[str, dict[str, Any]]:
@@ -356,24 +366,43 @@ def _ranked(session: Any, sql: str, params: dict[str, Any]) -> list[str]:
     return [str(row[0]) for row in session.execute(statement, params)]
 
 
+def _long_words(query: str) -> list[str]:
+    """The text's longest words, the likeliest to tell one passage from another."""
+    return sorted({word for word in normalised(query).split() if len(word) > 3}, key=lambda word: (-len(word), word))[:QUERY_WORDS]
+
+
+def _full_text(session: Any, base: str, params: dict[str, Any], query: str) -> list[str]:
+    return _ranked(
+        session,
+        f"SELECT id {base} AND tsv @@ websearch_to_tsquery('english', rpg_unaccent(:q)) "
+        f"ORDER BY ts_rank(tsv, websearch_to_tsquery('english', rpg_unaccent(:q))) DESC, id LIMIT {RANK_DEPTH}",
+        {**params, "q": query},
+    )
+
+
+def _any_embedded(session: Any, base: str, params: dict[str, Any]) -> bool:
+    return bool(_ranked(session, f"SELECT id {base} AND embedding IS NOT NULL LIMIT 1", params))
+
+
 def _text_ranked(session: Any, base: str, params: dict[str, Any], query: str, rankings: dict[str, list[str]], methods: dict[str, str]) -> set[str]:
     """The full-text and trigram rankings (or the basic word match without them) put on
     ``rankings``, how each went on ``methods``; answers the table's search columns."""
     columns = search_columns(session.connection())
     if "tsv" in columns:
-        rankings["text"] = _ranked(
-            session,
-            f"SELECT id {base} AND tsv @@ websearch_to_tsquery('english', rpg_unaccent(:q)) "
-            f"ORDER BY ts_rank(tsv, websearch_to_tsquery('english', rpg_unaccent(:q))) DESC, id LIMIT {RANK_DEPTH}",
-            {**params, "q": query},
-        )
+        short = len(query) <= SHORT_QUERY
+        found = _full_text(session, base, params, query) if short else []
+        words = _long_words(query)
+        rankings["text"] = found or (_full_text(session, base, params, " or ".join(words)) if words else [])
         methods["text"] = "used"
-        rankings["trigram"] = _ranked(session, f"SELECT id {base} AND :q %> name ORDER BY word_similarity(name, :q) DESC, id LIMIT {RANK_DEPTH}", {**params, "q": query})
-        methods["trigram"] = "used"
+        if short:
+            rankings["trigram"] = _ranked(session, f"SELECT id {base} AND :q %> name ORDER BY word_similarity(name, :q) DESC, id LIMIT {RANK_DEPTH}", {**params, "q": query})
+            methods["trigram"] = "used"
+        else:
+            methods["trigram"] = f"skipped: only for a text of at most {SHORT_QUERY} characters (focus gives a long one's)"
     else:
         # No full-text index (SQLite, or Postgres without the extensions): the passages sharing the
         # most of the text's longest words.
-        words = sorted({word for word in normalised(query).split() if len(word) > 3}, key=lambda word: (-len(word), word))[:8]
+        words = _long_words(query)
         if words:
             likes = " OR ".join(f"lower(text) LIKE :w{index}" for index in range(len(words)))
             candidates = session.execute(
@@ -397,8 +426,11 @@ def lore_search(
     kinds: Optional[list[str]] = None,
     tags: Optional[list[str]] = None,
     include_setting: bool = True,
+    focus: Optional[str] = None,
 ) -> LoreSearched:
-    """The campaign's passages for ``query``, best first, at most ``k`` and ``token_budget``."""
+    """The campaign's passages for ``query``, best first, at most ``k`` and ``token_budget``.
+    ``focus`` is what the text, trigram and vector rankings read instead of ``query`` (a turn's last
+    line or two); the records ``query`` names still come first."""
     from zephyrex.logic.AbstractLogicManager.models import FieldComparison
     from zephyrex.extensions.rpg_core.BLL_RPGCore import CampaignManager, _manager, era_excluded, visible_record_ids, world_entities_matching  # type: ignore[import-not-found]
 
@@ -425,18 +457,22 @@ def lore_search(
         exact = [first[one] for one in order if one in first]
     methods["exact"] = "used"
 
+    ranked = (focus or "").strip() or query
     with chunks.read_session() as session:
-        columns = _text_ranked(session, base, params, query, rankings, methods)
+        columns = _text_ranked(session, base, params, ranked, rankings, methods)
+        embedded = "embedding" in columns and _any_embedded(session, base, params)
 
     found = embedder()
     if "embedding" not in columns:
         methods["vector"] = "unavailable: needs Postgres with pgvector (rpg_core 017's columns)"
     elif found is None:
         methods["vector"] = "unavailable: no embedder registered (register_embedder, or WIKI_EMBED_URL and WIKI_EMBED_MODEL)"
+    elif not embedded:
+        methods["vector"] = "skipped: no passage in scope is embedded yet"
     else:
         try:
             # The query embedded before a session opens: no transaction waits on the embedder.
-            vector = _vector_literal(found[0]([prefixed(query, query=True)])[0])
+            vector = _vector_literal(found[0]([prefixed(ranked, query=True)])[0])
             with chunks.read_session() as session:
                 rankings["vector"] = _ranked(
                     session, f"SELECT id {base} AND embedding IS NOT NULL ORDER BY embedding <=> CAST(:v AS vector), id LIMIT {RANK_DEPTH}", {**params, "v": vector}

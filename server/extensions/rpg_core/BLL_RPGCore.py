@@ -4451,7 +4451,7 @@ def _attach_lore_search() -> None:
         from zephyrex.extensions.rpg_core.LoreSearch import LoreSearchAsk, lore_search as search  # type: ignore[import-not-found]
 
         asked = LoreSearchAsk.model_validate(lore_search)
-        return search(self.model_registry, str(self.requester.id), id, asked.text, asked.k, asked.token_budget, asked.kinds, asked.tags, asked.include_setting)
+        return search(self.model_registry, str(self.requester.id), id, asked.text, asked.k, asked.token_budget, asked.kinds, asked.tags, asked.include_setting, asked.focus)
 
     CampaignManager.lore_search_route = lore_search_route  # type: ignore[attr-defined]
 

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
  * POST /v1/campaign/{id}/lore_search {"lore_search": {text, k, token_budget, kinds, tags,
- * include_setting}}: the campaign's lore passages for a text, as the server's rpg_core answers it
+ * include_setting, focus}}: the campaign's lore passages for a text, as the server's rpg_core answers it
  * (LoreSearch.py): the records the text names first, then FTS5, trigram and sqlite-vec ranks fused
- * (lib/loreIndex fuse), kept to the campaign's scope and packed to the token budget. Each search
+ * (lib/loreIndex fuse; they read focus, when given, instead of text), kept to the campaign's scope and packed to the token budget. Each search
  * first brings the index up to date with the owner's changed records; waiting passages are embedded
  * after the answer, a batch at a time (WIKI_EMBED_URL and WIKI_EMBED_MODEL, or registerLoreEmbedder).
  */
@@ -128,6 +128,7 @@ const loreSearchBody = z.object({
   kinds: z.array(z.enum(WORLD_ENTITY_KINDS as unknown as [WorldEntityKind, ...WorldEntityKind[]])).optional(),
   tags: z.array(z.string()).optional(),
   include_setting: z.boolean().default(true),
+  focus: z.string().max(20000).nullish(),
 });
 
 export async function campaignLoreSearchPost(request: NextRequest, context: { params: Promise<Record<string, string>> }): Promise<NextResponse> {
@@ -155,11 +156,12 @@ export async function campaignLoreSearchPost(request: NextRequest, context: { pa
     const exact = shown.map((entity) => first.get(entity.id)).filter((id): id is string => id !== undefined);
     methods.exact = 'used';
 
-    const words = [...new Set(normalised(input.text).split(' ').filter((word) => word.length > 2))];
+    const ranked = input.focus?.trim() || input.text;
+    const words = [...new Set(normalised(ranked).split(' ').filter((word) => word.length > 2))];
     rankings.text = textRanked(store, scope, words);
     methods.text = 'used (FTS5)';
     rankings.trigram = namesInScope(store, scope)
-      .map((row) => ({ id: row.id, score: wordSimilarity(row.name, input.text) }))
+      .map((row) => ({ id: row.id, score: wordSimilarity(row.name, ranked) }))
       .filter((row) => row.score >= WORD_SIMILARITY_THRESHOLD)
       .sort((one, two) => two.score - one.score || (one.id < two.id ? -1 : 1))
       .slice(0, RANK_DEPTH)
@@ -171,7 +173,7 @@ export async function campaignLoreSearchPost(request: NextRequest, context: { pa
     else if (found === undefined) methods.vector = 'unavailable: no embedder (registerLoreEmbedder, or WIKI_EMBED_URL and WIKI_EMBED_MODEL)';
     else {
       try {
-        const [vector] = await found.embed([`search_query: ${input.text}`]);
+        const [vector] = await found.embed([`search_query: ${ranked}`]);
         rankings.vector = vectorRanked(store, scope, vector ?? []);
         methods.vector = 'used';
       } catch (error) {
