@@ -127,6 +127,8 @@ model Person {
   unnamedAs   String?
   /// Known to the party by name from the start (2026-11-25: a scenario's patron); null is no.
   knownToParty Boolean?
+  /// In combat they have only the weapons they carry, none of their stat block's manufactured ones (2026-12-22: a fists-only fight); null is no.
+  weaponsCarriedOnly Boolean?
   /// The world tick: their schedule and motivations (JSON text, GM-facing).
   routine     String?
   motivations String?

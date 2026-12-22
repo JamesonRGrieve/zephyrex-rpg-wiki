@@ -2416,6 +2416,22 @@ class TestUnnamedAndKnownNames:
         pc = _create(server, person, "person", name="Seraph", kind="pc", campaign_id=older["id"])
         assert server.get(f"/v1/campaign/{older['id']}/known_names", headers=_headers(person)).json()["known_names"]["party"] == sorted([copy["id"], pc["id"]])
 
+    def test_a_scenario_says_who_fights_with_only_what_they_carry(self, server: TestClient, person: Any) -> None:
+        """Operator, 2026-12-22, via Zephyrex VTT: weapons_carried_only, for a fists-only fight. None
+        means no; it is set, cleared and copied on start as a person's other fields."""
+        scenario = _create(server, person, "campaign", name="Fists Only Test", is_scenario=True)
+        _create(server, person, "person", name="Brawler", kind="npc", campaign_id=scenario["id"], weapons_carried_only=True)
+        guard = _create(server, person, "person", name="Guard", kind="npc", campaign_id=scenario["id"])
+        assert guard["weapons_carried_only"] is None
+        for value in (True, False):
+            changed = server.put(f"/v1/person/{guard['id']}", json={"person": {"weapons_carried_only": value}}, headers=_headers(person))
+            assert changed.status_code == 200, changed.text
+            assert changed.json()["person"]["weapons_carried_only"] is value
+        start = _start(server, person, scenario["id"])
+        assert start["state"] == "done", start
+        people = {one["name"]: one for one in _rows(server.get(f"/v1/person?campaign_id={start['campaign_id']}", headers=_headers(person)).json())}
+        assert (people["Brawler"]["weapons_carried_only"], people["Guard"]["weapons_carried_only"]) == (True, False)
+
 
 class TestInvariants:
     """Operator, 2026-11-28: NPCs get character invariants, lines they never cross ("never harms a

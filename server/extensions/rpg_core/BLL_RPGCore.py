@@ -740,6 +740,8 @@ class RPG_PersonModel(BaseModel):
     unnamed_as: Optional[str] = Field(None, description="How they read to a party that doesn't know their name (\"the hooded woman\"); none: built from species, Role and gender")
     # Operator, 2026-11-25, of a scenario's patron: "Presumably he hired them so they should know his name."
     known_to_party: Optional[bool] = Field(None, description="The party knows them by name from the start (a scenario's patron): known_names counts them for every PC")
+    # Operator, 2026-12-22, via Zephyrex VTT: a fists-only fight (The Tavern Start's brawl).
+    weapons_carried_only: Optional[bool] = Field(None, description="In combat they have none of their stat block's manufactured weapons, only what they carry (natural attacks, Unarmed Strike, Grapple and Shove stay); none is no")
     # The world tick (operator, 2026-11-21): the GM side pilots each person by these as time advances.
     routine: Optional[str] = Field(None, description="Their schedule: slots {from, to, days, location_id, activity}, as JSON text (GM-facing)")
     motivations: Optional[str] = Field(None, description="Their goals, fears and current intent, a list as JSON text (GM-facing)")
@@ -775,6 +777,7 @@ class RPG_PersonModel(BaseModel):
         unnamed_as: Optional[str] = None
         _unnamed_as = field_validator("unnamed_as")(unnamed_as_text)
         known_to_party: Optional[bool] = None
+        weapons_carried_only: Optional[bool] = None
         routine: Optional[Any] = None
         _routine = field_validator("routine")(routine_text)
         motivations: Optional[Any] = None
@@ -819,6 +822,7 @@ class RPG_PersonModel(BaseModel):
         unnamed_as: Optional[str] = None
         _unnamed_as = field_validator("unnamed_as")(lambda value: value if value is None else (unnamed_as_text(value) or ""))
         known_to_party: Optional[bool] = None
+        weapons_carried_only: Optional[bool] = None
         routine: Optional[Any] = None
         _routine = field_validator("routine")(routine_text)
         motivations: Optional[Any] = None
