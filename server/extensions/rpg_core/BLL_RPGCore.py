@@ -25,7 +25,7 @@ import os
 import threading
 import time
 from datetime import datetime
-from typing import Any, Callable, ClassVar, Optional, Type
+from typing import Any, Callable, ClassVar, Iterable, Optional, Type
 
 from fastapi import HTTPException
 from pydantic import BaseModel as PlainModel
@@ -2106,6 +2106,21 @@ class WorldKeyManager(AbstractBLLManager, RouterMixin):
 WorldKeyModel.Manager = WorldKeyManager
 
 
+def keys_within(keys: Any, campaign_ids: Iterable[str], setting_id: str = "", unset: bool = False) -> Any:
+    """The query filter for the keys of these campaigns' records, of the setting's canon when one is
+    named, and with ``unset`` of records of no campaign or setting. In the query, never after it: a
+    name every playthrough copies has a key per campaign (Zephyrex RPG, 2026-12-22: 1,712 rows of
+    one name across 583 campaigns, loaded on every story turn)."""
+    from sqlalchemy import and_, or_
+
+    table = keys.DB
+    settings = [table.setting_id == setting_id] if setting_id else []
+    if unset:
+        settings += [table.setting_id.is_(None), table.setting_id == ""]
+    own = table.campaign_id.in_(sorted(campaign_ids))
+    return or_(own, and_(or_(table.campaign_id.is_(None), table.campaign_id == ""), or_(*settings))) if settings else own
+
+
 class LoreChunkModel(ApplicationModel.Optional, UpdateMixinModel.Optional, metaclass=ModelMeta):
     """One passage of one record, for the narrator's hybrid lore search (rpg_core 017). On Postgres
     the table also has tsv and embedding columns, written and read by SQL only (LoreSearch.py)."""
@@ -2267,10 +2282,11 @@ def world_entities_matching(
     keys = WorldKeyManager(requester_id=env("SYSTEM_ID"), model_registry=model_registry)
     if excluded is None:
         excluded = era_excluded(model_registry, requester_id, str(campaign_id)) if include_setting else frozenset()
+    within = keys_within(keys, [str(campaign_id)], setting_id if include_setting else "")
     matched: dict[str, list[str]] = {}
     kinds: dict[str, str] = {}
     for start in range(0, len(grams), KEY_BATCH):
-        for row in keys.list(filters=[FieldComparison(keys.Model, "key", "in", grams[start : start + KEY_BATCH])]) or []:
+        for row in keys.list(filters=[FieldComparison(keys.Model, "key", "in", grams[start : start + KEY_BATCH]), within]) or []:
             own = str(row.campaign_id or "") == str(campaign_id)
             canon = include_setting and not row.campaign_id and setting_id and str(row.setting_id or "") == setting_id and str(row.target_entity_id) not in excluded
             if own or canon:

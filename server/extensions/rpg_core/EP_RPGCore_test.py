@@ -1671,6 +1671,46 @@ class TestRelevanceRead:
         assert inn["id"] in {entity["id"] for entity in matching(registry, str(person.id), campaign["id"], "the Rusty Anchor")["world_entities"]}
 
 
+    def test_only_the_campaigns_keys_and_its_canons_are_read(self, server: TestClient, person: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Zephyrex RPG, 2026-12-22: a name every playthrough copies has a key per campaign (1,712
+        rows across 583 campaigns), and each turn loaded them all. The query keeps to the campaign
+        and its setting's canon (find_items: its scenario's and records of no setting too)."""
+        from zephyrex.extensions.AbstractExtensionProvider import loaded_ability
+        from zephyrex.extensions.rpg_core import BLL_RPGCore  # type: ignore[import-not-found]
+
+        setting = _create(server, person, "setting", name="Key Scope Setting")
+        elsewhere = _create(server, person, "setting", name="Key Scope Elsewhere")
+        scenario = _create(server, person, "campaign", name="Key Scope Scenario", setting_id=setting["id"], is_scenario=True)
+        run = _create(server, person, "campaign", name="Key Scope Run", setting_id=setting["id"], scenario_id=scenario["id"])
+        other = _create(server, person, "campaign", name="Key Scope Other", setting_id=setting["id"])
+        wheres = {"run": {"campaign_id": run["id"]}, "scenario": {"campaign_id": scenario["id"]}, "other": {"campaign_id": other["id"]}, "canon": {"setting_id": setting["id"]}, "elsewhere": {"setting_id": elsewhere["id"]}, "unset": {}}
+        made = {where: _create(server, person, "item", name="Quillfeather Lamp", kind="misc", **fields)["id"] for where, fields in wheres.items()}
+        read: set[str] = set()
+        listed = BLL_RPGCore.WorldKeyManager.list
+
+        def watched(self: Any, *args: Any, **kwargs: Any) -> Any:
+            rows = listed(self, *args, **kwargs) or []
+            read.update(str(row.target_entity_id) for row in rows)
+            return rows
+
+        monkeypatch.setattr(BLL_RPGCore.WorldKeyManager, "list", watched)
+        registry = server.app.state.model_registry  # type: ignore[attr-defined]
+        matching, finding = (loaded_ability(registry, "rpg_core", name) for name in ("world_entities_matching", "find_items"))
+        assert matching is not None and finding is not None
+        for include, wanted in ((True, {"run", "canon"}), (False, {"run"})):
+            read.clear()
+            got = matching(registry, str(person.id), run["id"], "She lights the quillfeather lamp.", include_setting=include)
+            assert {entity["id"] for entity in got["world_entities"]} == {made[one] for one in wanted}
+            assert read & set(made.values()) == {made[one] for one in wanted}
+        # A whole name, then a shared word (the contains read).
+        for line in ("takes the quillfeather lamp", "takes the quillfeather"):
+            read.clear()
+            found = finding(registry, str(person.id), run["id"], line, 50)
+            wanted = {made[one] for one in ("run", "scenario", "canon", "unset")}
+            assert {item["id"] for item in found["items"]} & set(made.values()) == wanted
+            assert read & set(made.values()) == wanted
+
+
 class TestWhereTheyAre:
     """Parity: who's present in a scene is who's at its place or inside it."""
 
