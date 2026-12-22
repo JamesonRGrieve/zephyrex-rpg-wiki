@@ -17,7 +17,24 @@ beforeEach(() => {
   copies = 0;
   broken = false;
   // Each copy is one transaction; an empty scenario has nothing else to read or write.
-  const campaign = (id: string) => ({ id, name: 'Scenario', settingId: null, isScenario: true, createdById: 'o', createdAt: new Date(0), updatedAt: null, deletedAt: null });
+  const campaign = (id: string) => ({
+    id,
+    createdById: 'o',
+    name: 'Scenario',
+    description: '',
+    settingId: null,
+    provenance: 'homebrew',
+    source: null,
+    isScenario: true,
+    scenarioId: null,
+    clockMinutes: null,
+    backend: null,
+    foundryWorldId: null,
+    gameSystemId: null,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+    updatedById: null,
+  });
   const one = (args: { where: { id: string } }) => Promise.resolve(campaign(args.where.id));
   const campaigns = {
     findFirst: one,
