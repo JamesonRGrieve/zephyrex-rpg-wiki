@@ -274,55 +274,10 @@ def in_backfill_window(hour: int, spec: str = BACKFILL_HOURS) -> bool:
     return first <= hour < last if first <= last else hour >= first or hour < last
 
 
-class OneWorker:
-    """Which of a server's worker processes does a job that wants doing once: the one holding a
-    Postgres advisory lock on a connection of its own, for as long as it lives. When that process or
-    its connection ends, Postgres frees the lock and the next to ask takes over. On another database
-    every caller is the one."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self._connection: Any = None
-
-    def held(self, engine: Any) -> bool:
-        """Whether this is the one, taking the lock when it is free; never waits for it."""
-        if engine.dialect.name != "postgresql":
-            return True
-        if self._connection is not None:
-            try:
-                self._connection.execute(text("SELECT 1"))
-                return True
-            except Exception:  # noqa: BLE001 - the connection is gone, and the lock with it: ask again
-                self.release()
-        # Autocommit: the lock is the session's, so no transaction stays open to hold back vacuum.
-        connection = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
-        try:
-            won = bool(connection.execute(text("SELECT pg_try_advisory_lock(hashtext(:name))"), {"name": self.name}).scalar())
-            if won:
-                # Out of the pool, so closing it ends the session: a pooled one would keep the lock.
-                connection.detach()
-                self._connection = connection
-        except Exception:
-            connection.invalidate()
-            connection.close()
-            raise
-        if not won:
-            connection.close()
-        return won
-
-    def release(self) -> None:
-        connection, self._connection = self._connection, None
-        if connection is not None:
-            try:
-                connection.close()
-            except Exception as error:  # noqa: BLE001 - already gone
-                logger.debug(f"{self.name}: closing its connection: {error}")
-
-
 class LoreEmbeddingService(AbstractService):
     """Embeds waiting passages one batch at a time (EMBED_BATCH, one request in flight, a pause
     between: the embed card is a GTX 970 shared with rpg-ai's decide model). Every worker process
-    runs this loop, and one of them does the work (OneWorker; Zephyrex RPG, 2026-12-22: eight workers
+    runs this loop, and one of them does the work (once_per_server; Zephyrex RPG, 2026-12-22: eight workers
     would have sent the same batch eight times), so the pause and the backing off are the server's,
     not each worker's. The full backlog drains
     only in the backfill hours (WIKI_EMBED_BACKFILL_HOURS, server-local, default 1-7); outside them
@@ -330,28 +285,14 @@ class LoreEmbeddingService(AbstractService):
     doubling to 10 min, and never stops the loop. On its first run it makes the Postgres search parts
     where they can be made, and logs what is missing."""
 
+    once_per_server = True
+
     def __init__(self, requester_id: str, model_registry: Any, **kwargs: Any) -> None:
         super().__init__(requester_id=requester_id, interval_seconds=int(os.getenv("WIKI_EMBED_INTERVAL", "5")), **kwargs)
         self.model_registry = model_registry
         self._prepared = False
         self._backoff = 0.0
         self._resume_at = 0.0
-        self._one = OneWorker("rpg_core:lore_embedding")
-
-    def _is_the_one(self) -> bool:
-        session = _chunks(self.model_registry).db
-        try:
-            engine = session.get_bind().engine
-        finally:
-            session.close()
-        return self._one.held(engine)
-
-    def cleanup(self) -> None:
-        # Also called as the object goes, which may be before __init__ got this far.
-        one = getattr(self, "_one", None)
-        if one is not None:
-            one.release()
-        super().cleanup()
 
     def _prepare(self) -> None:
         session = _chunks(self.model_registry).db
@@ -367,8 +308,6 @@ class LoreEmbeddingService(AbstractService):
         if embedder() is None or time.monotonic() < self._resume_at:
             return
         try:
-            if not await asyncio.to_thread(self._is_the_one):
-                return
             if not self._prepared:
                 await asyncio.to_thread(self._prepare)
                 self._prepared = True
