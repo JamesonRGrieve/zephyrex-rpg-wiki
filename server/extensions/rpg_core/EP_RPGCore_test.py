@@ -3251,18 +3251,76 @@ class TestStalledStart:
         assert server.get(f"/v1/campaign/{half['id']}", headers=_headers(person)).status_code == 200
 
         monkeypatch.setattr(BLL_RPGCore, "START_STALE_SECONDS", 0)
+        # The first read only proves the row can be written: with a beat due by then, nothing is undone.
+        first = server.get(f"/v1/campaign_start/{died.id}", headers=_headers(person)).json()["campaign_start"]
+        soon = server.get(f"/v1/campaign_start/{died.id}", headers=_headers(person)).json()["campaign_start"]
+        assert (first["state"], soon["state"]) == ("running", "running")
+        assert server.get(f"/v1/campaign/{half['id']}", headers=_headers(person)).status_code == 200
+        # Two beats on, with none come: it's dead.
+        monkeypatch.setattr(BLL_RPGCore, "START_HEARTBEAT_SECONDS", 0)
         failed = server.get(f"/v1/campaign_start/{died.id}", headers=_headers(person)).json()["campaign_start"]
         assert failed["state"] == "failed", failed
         assert failed["error"].startswith("The job stopped at copying properties (10 of 13): no progress since ")
         assert failed["error"].endswith("its worker gone; the partial copy was undone"), failed["error"]
         assert server.get(f"/v1/campaign/{half['id']}", headers=_headers(person)).status_code == 404
         assert server.get(f"/v1/location/{inn['id']}", headers=_headers(person)).status_code == 404
-        assert failed["result"] is None and failed["heartbeat_at"] is None
+        assert failed["result"] is None
         # Before any campaign was made: failed, nothing to undo; an ended start stays as it ended.
+        assert server.get(f"/v1/campaign_start/{early.id}", headers=_headers(person)).json()["campaign_start"]["state"] == "running"
         nothing = server.get(f"/v1/campaign_start/{early.id}", headers=_headers(person)).json()["campaign_start"]
         assert (nothing["state"], nothing["error"].endswith("; nothing had been copied")) == ("failed", True)
         again = server.get(f"/v1/campaign_start/{died.id}", headers=_headers(person)).json()["campaign_start"]
         assert again["error"] == failed["error"]
+
+    def test_a_beat_after_the_first_look_keeps_the_start(self, server: TestClient, person: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Zephyrex RPG, 2026-12-22: the database's writes stalled for minutes, no beat could be
+        saved, and live starts were failed and their copies deleted."""
+        from datetime import datetime, timedelta, timezone
+
+        from zephyrex.extensions.rpg_core import BLL_RPGCore  # type: ignore[import-not-found]
+
+        starts = BLL_RPGCore._manager(server.app.state.model_registry, str(person.id), BLL_RPGCore.CampaignStartManager)  # type: ignore[attr-defined]
+        scenario = _create(server, person, "campaign", name="Slow Scenario", is_scenario=True)
+        half = _create(server, person, "campaign", name="Slow Playthrough")
+        slow = starts.create(scenario_id=scenario["id"], state="running", done=4, total=13, step="copying people")
+        now = datetime.now(timezone.utc)
+        starts.update(id=str(slow.id), campaign_id=half["id"], heartbeat_at=now - timedelta(minutes=6))
+        monkeypatch.setattr(BLL_RPGCore, "START_HEARTBEAT_SECONDS", 0)
+        read = lambda: server.get(f"/v1/campaign_start/{slow.id}", headers=_headers(person)).json()["campaign_start"]["state"]  # noqa: E731
+        assert read() == "running"
+        starts.update(id=str(slow.id), heartbeat_at=now)
+        assert [read(), read()] == ["running", "running"]
+        assert server.get(f"/v1/campaign/{half['id']}", headers=_headers(person)).status_code == 200
+
+    def test_a_copy_whose_start_was_failed_stops_and_leaves_nothing(self, server: TestClient, person: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        import time
+
+        from zephyrex.extensions.rpg_core import BLL_RPGCore  # type: ignore[import-not-found]
+
+        starts = BLL_RPGCore._manager(server.app.state.model_registry, str(person.id), BLL_RPGCore.CampaignStartManager)  # type: ignore[attr-defined]
+        scenario = _create(server, person, "campaign", name="Cut-off Scenario", is_scenario=True)
+        _create(server, person, "location", name="Cut-off Inn", kind="building", campaign_id=scenario["id"])
+        carried = BLL_RPGCore._copy_carried
+        made: list[str] = []
+
+        def failed_meanwhile(*args: Any) -> None:
+            [row] = [one for one in starts.list() if str(one.scenario_id) == scenario["id"]]
+            made.append(str(row.campaign_id))
+            starts.update(id=str(row.id), state="failed", error="declared dead")
+            time.sleep(1)  # the next beat reads the row and stops the job
+            carried(*args)
+
+        monkeypatch.setattr(BLL_RPGCore, "START_HEARTBEAT_SECONDS", 0.1)
+        monkeypatch.setattr(BLL_RPGCore, "_copy_carried", failed_meanwhile)
+        start = _start(server, person, scenario["id"])
+        assert (start["state"], start["error"]) == ("failed", "declared dead"), start
+        deadline = time.monotonic() + 30
+        while server.get(f"/v1/campaign/{made[0]}", headers=_headers(person)).status_code != 404:
+            assert time.monotonic() < deadline, "the copy was not undone"
+            time.sleep(0.2)
+        ended = server.get(f"/v1/campaign_start/{start['id']}", headers=_headers(person)).json()["campaign_start"]
+        assert (ended["state"], ended["error"], ended["result"]) == ("failed", "declared dead", None)
+        assert [one for one in _rows(server.get("/v1/location", headers=_headers(person)).json()) if one["name"] == "Cut-off Inn" and one["campaign_id"] != scenario["id"]] == []
 
 
 class TestPartySightings:

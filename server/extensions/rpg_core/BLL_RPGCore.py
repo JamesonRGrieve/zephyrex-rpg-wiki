@@ -4278,11 +4278,21 @@ _STARTS_RUNNING_LOCK = threading.Lock()
 START_STALE_SECONDS = 180
 
 
+def _start_store(model_registry: Any, requester_id: str, start_id: str) -> Any:
+    """How the framework's job reads and writes a start's row: as the starter, a manager per call."""
+    from zephyrex.logic.BackgroundJob import JobStore
+
+    return JobStore.for_manager(lambda: _manager(model_registry, requester_id, CampaignStartManager), start_id)
+
+
 def settle_stale_start(model_registry: Any, requester_id: str, row: Any) -> Any:
-    """A start still "running" whose last beat is START_STALE_SECONDS old, its thread alive in no
-    worker of this process, has died with its worker (Zephyrex RPG, 2026-12-03): the framework's
-    check_stale marks it failed with why, and its half-made playthrough is deleted as the starter
-    (``requester_id``), taking what was copied with it. Answers the row as it now stands."""
+    """A start still "running" whose last beat is START_STALE_SECONDS old, its thread not alive in
+    this process, may have died with its worker (Zephyrex RPG, 2026-12-03) or may be waiting on a
+    stalled database (2026-12-22: live starts were failed and undone). The framework's check_stale
+    decides over two reads: the first proves the row can be written, and one at least two beats
+    later, with still no beat, marks it failed with why. Only then is its half-made playthrough
+    deleted as the starter (``requester_id``), taking what was copied with it. Answers the row as it
+    now stands."""
     from zephyrex.lib.Logging import logger
     from zephyrex.logic.BackgroundJob import JobError, check_stale
 
@@ -4299,7 +4309,7 @@ def settle_stale_start(model_registry: Any, requester_id: str, row: Any) -> Any:
         logger.warning(f"rpg_core: start {stalled.id} had stalled; its partial copy was undone")
         return "the partial copy was undone"
 
-    if check_stale(row, lambda fields: starts.update(id=str(row.id), **fields), undo, stale_seconds=START_STALE_SECONDS):
+    if check_stale(row, _start_store(model_registry, requester_id, str(row.id)), undo, stale_seconds=START_STALE_SECONDS, heartbeat_seconds=START_HEARTBEAT_SECONDS):
         return starts.get(id=str(row.id))
     return row
 
@@ -4355,9 +4365,6 @@ def start_campaign(
         return held
     start_id = str(row.id)
 
-    def write(fields: dict[str, Any]) -> None:
-        _manager(model_registry, requester_id, CampaignStartManager).update(id=start_id, **fields)
-
     def work(job: Any) -> dict[str, Any]:
         # What the start spent where (Zephyrex RPG, 2026-12-07: eight starts at once on dev took up
         # to 16 minutes, and the deploy user can't read the journal): each step's seconds, each
@@ -4400,8 +4407,9 @@ def start_campaign(
         return {"campaign_id": campaign_id, "id_map": started.id_map, "took": took}
 
     # The framework's background job (server-framework fb98c3b): the work on a thread under the
-    # request's context with its deadline cleared, a heartbeat, done or failed on the row.
-    thread = start_job(start_id, work, write, heartbeat_seconds=START_HEARTBEAT_SECONDS)
+    # request's context with its deadline cleared, a heartbeat, done or failed on the row. Once the
+    # row says it failed (settle_stale_start), the copy stops at its next step and undoes itself.
+    thread = start_job(start_id, work, _start_store(model_registry, requester_id, start_id), heartbeat_seconds=START_HEARTBEAT_SECONDS)
     if not START_IN_BACKGROUND:
         # The copy ends before the answer (the start comes back done, as lite's does).
         thread.join()
