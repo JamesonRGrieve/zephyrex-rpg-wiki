@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""lore_search's Postgres rankings on a real Postgres: a throwaway cluster of the machine's own
+"""lore_search's Postgres rankings, and the embedding loop's one worker, on a real Postgres: a throwaway cluster of the machine's own
 binaries, on a socket only. Skipped without the binaries, pg_trgm and unaccent, or a driver (the
 server's own tests run on SQLite, where these queries never run)."""
 
+import asyncio
 import glob
 import shutil
 import subprocess
@@ -15,7 +16,8 @@ from typing import Any
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
-from zephyrex.extensions.rpg_core.LoreSearch import SHORT_QUERY, _any_embedded, _scope, _text_ranked  # type: ignore[import-not-found]
+from zephyrex.extensions.rpg_core import LoreSearch  # type: ignore[import-not-found]
+from zephyrex.extensions.rpg_core.LoreSearch import SHORT_QUERY, OneWorker, _any_embedded, _scope, _text_ranked  # type: ignore[import-not-found]
 from zephyrex.extensions.wiki_shared.LoreSql import DDL  # type: ignore[import-not-found]
 
 ROWS = (
@@ -107,3 +109,55 @@ def test_whether_anything_in_scope_is_embedded(session: Any) -> None:
     assert _any_embedded(session, base, params) is False
     session.execute(text("UPDATE lore_chunks SET embedding = 'v' WHERE id = 'canon'"))
     assert _any_embedded(session, base, params) is True
+
+
+def test_one_worker_holds_the_job_until_its_connection_ends(session: Any) -> None:
+    engine = session.get_bind()
+    first, second = OneWorker("test:job"), OneWorker("test:job")
+    other = OneWorker("test:another job")
+    try:
+        assert [first.held(engine), second.held(engine), first.held(engine), second.held(engine)] == [True, False, True, False]
+        assert other.held(engine) is True
+        # Between its turns it sits idle, in no transaction.
+        pid = first._connection.execute(text("SELECT pg_backend_pid()")).scalar()
+        with engine.connect() as watcher:
+            assert watcher.execute(text("SELECT state FROM pg_stat_activity WHERE pid = :pid"), {"pid": pid}).scalar() == "idle"
+            # Its connection cut, as when its process dies: the next to ask takes over.
+            assert watcher.execute(text("SELECT pg_terminate_backend(:pid, 5000)"), {"pid": pid}).scalar() is True
+        assert [second.held(engine), first.held(engine)] == [True, False]
+        # Let go in good order, it is free at once.
+        second.release()
+        assert first.held(engine) is True
+    finally:
+        for one in (first, second, other):
+            one.release()
+
+
+def test_several_workers_loops_embed_as_one(session: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zephyrex RPG, 2026-12-22: RUN_BACKGROUND_SERVICES starts the loop in each of eight workers,
+    and each would have sent the same batch to the shared card."""
+    engine = session.get_bind()
+    done: list[str] = []
+    monkeypatch.setattr(LoreSearch, "_chunks", lambda _registry: SimpleNamespace(db=Session(engine)))
+    monkeypatch.setattr(LoreSearch, "embedder", lambda: (lambda texts: [], "test"))
+    monkeypatch.setattr(LoreSearch, "ensure_postgres_search", lambda _connection: done.append("prepared") or [])
+    monkeypatch.setattr(LoreSearch, "embed_pending", lambda *_args: done.append("batch") or 0)
+    loops = [LoreSearch.LoreEmbeddingService(requester_id="root", model_registry=None) for _ in range(4)]
+
+    async def turn() -> None:
+        await asyncio.gather(*(loop.update() for loop in loops))
+
+    try:
+        for _ in range(3):
+            asyncio.run(turn())
+        assert done == ["prepared", "batch", "batch", "batch"]
+        # The one doing it stops: another carries on.
+        [leader] = [loop for loop in loops if loop._prepared]
+        leader.cleanup()
+        loops.remove(leader)
+        asyncio.run(turn())
+        assert done[4:] == ["prepared", "batch"]
+        assert all(loop._backoff == 0.0 for loop in loops)
+    finally:
+        for loop in loops:
+            loop.cleanup()
