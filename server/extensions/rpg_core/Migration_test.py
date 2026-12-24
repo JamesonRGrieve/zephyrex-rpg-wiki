@@ -114,6 +114,19 @@ def test_the_injected_references_are_real_foreign_keys(database: sqlite3.Connect
         assert (column, target) in keys, (table, column, target, keys)
 
 
+def test_what_a_scope_reads_by_is_indexed(database: sqlite3.Connection) -> None:
+    """Zephyrex RPG, 2026-12-24: dev read whole tables for want of these."""
+    scoped = ("persons", "locations", "factions", "items", "journals", "hooks", "taxons", "statuses", "property_kits")
+    wanted = {(table, (column,)) for table in scoped for column in ("campaign_id", "setting_id")}
+    wanted |= {("taxons", ("kind",)), ("world_keys", ("campaign_id",)), ("world_keys", ("setting_id", "campaign_id")), ("world_keys", ("key", "campaign_id")), ("hook_dependencies", ("child_hook_id",)), ("entity_inventories", ("target_entity_id",))}
+    held = {
+        (table, tuple(column[2] for column in database.execute(f"PRAGMA index_info({index[1]})")))
+        for table in {name for name, _columns in wanted}
+        for index in database.execute(f"PRAGMA index_list({table})")
+    }
+    assert wanted <= held, wanted - held
+
+
 def test_every_wiki_extension_ships_migrations() -> None:
     """The framework builds tables from the models only for an extension with no migration files at
     all (create_unmigrated_extension_tables), and soon refuses to boot outside tests when a table has

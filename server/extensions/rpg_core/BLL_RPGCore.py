@@ -3643,17 +3643,24 @@ class HookStateOut(PlainModel):
 def plot_state(model_registry: Any, requester_id: str, campaign_id: str) -> list[HookStateOut]:
     """Each of the campaign's hooks with its state: resolved, available, needs_check (a game-system
     check VTT decides) or blocked (with the GM's excuse). A hook with no requirement expression
-    waits on all its dependency parents."""
+    waits on all its dependency parents, read together (Zephyrex RPG, 2026-12-24: one read per hook,
+    513,020 on dev)."""
+    from zephyrex.logic.AbstractLogicManager.models import FieldComparison
+
     _manager(model_registry, requester_id, CampaignManager).get(id=campaign_id)
     hooks = _manager(model_registry, requester_id, HookManager).list(campaign_id=campaign_id) or []
     dependencies = _manager(model_registry, requester_id, HookDependencyManager)
     resolved = [str(hook.id) for hook in hooks if hook.resolved_at is not None]
+    waiting = [str(hook.id) for hook in hooks if requirement_of(hook) is None]
+    parents_of: dict[str, list[str]] = {}
+    for start in range(0, len(waiting), KEY_BATCH):
+        for edge in _every(dependencies, [FieldComparison(dependencies.Model, "child_hook_id", "in", waiting[start : start + KEY_BATCH])]):
+            parents_of.setdefault(str(edge.child_hook_id), []).append(str(edge.parent_hook_id))
     out: list[HookStateOut] = []
     for hook in hooks:
         requires = requirement_of(hook)
-        if requires is None:
-            parents = [str(edge.parent_hook_id) for edge in dependencies.list(child_hook_id=str(hook.id)) or []]
-            requires = {"all": parents} if parents else None
+        if requires is None and str(hook.id) in parents_of:
+            requires = {"all": parents_of[str(hook.id)]}
         out.append(
             HookStateOut(
                 id=str(hook.id),

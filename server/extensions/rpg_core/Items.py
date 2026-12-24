@@ -521,6 +521,7 @@ def find_items(model_registry: Any, requester_id: str, campaign_id: str, text: s
     (wiki_shared/ItemWords.py); then the longer name, the campaign's own before canon, and name.
     At most ``limit`` (1 to 50). Each row carries its description's first sentence as ``summary``,
     for the decider to tell a sling stone from sling bullets."""
+    from sqlalchemy import or_
     from zephyrex.extensions.rpg_core.BLL_RPGCore import KEY_BATCH, CampaignManager, WorldKeyManager, _manager, era_excluded, keys_within  # type: ignore[import-not-found]
     from zephyrex.extensions.wiki_shared.ItemWords import PARTIAL_LETTERS, content_words, inflected_grams, key_tier  # type: ignore[import-not-found]
     from zephyrex.extensions.wiki_shared.WorldKeys import text_grams  # type: ignore[import-not-found]
@@ -543,8 +544,10 @@ def find_items(model_registry: Any, requester_id: str, campaign_id: str, text: s
     exact = sorted(grams | inflected)
     for start in range(0, len(exact), KEY_BATCH):
         rows.extend(keys.list(filters=[FieldComparison(keys.Model, "key", "in", exact[start : start + KEY_BATCH]), *items_within]) or [])
-    for word in sorted(one for one in words if len(one) >= PARTIAL_LETTERS):
-        rows.extend(keys.list(filters=[FieldComparison(keys.Model, "key", "contains", word), *items_within]) or [])
+    partial = sorted(one for one in words if len(one) >= PARTIAL_LETTERS)
+    if partial:
+        # Every word in one read: a word inside a key is looked for in each key within reach.
+        rows.extend(keys.list(filters=[or_(*(keys.DB.key.contains(word, autoescape=True) for word in partial)), *items_within]) or [])
     excluded: Optional[frozenset[str]] = None
     best: dict[str, tuple[int, int, int]] = {}
     for row in rows:
