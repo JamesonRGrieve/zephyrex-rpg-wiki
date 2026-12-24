@@ -2094,6 +2094,45 @@ class TestEmbeddingPace:
             LoreSearch.embed_pending = original
             LoreSearch._registered.clear()
 
+    def test_a_search_waits_briefly_for_the_embedder_then_does_without(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Zephyrex RPG, 2026-12-24: the gateway took requests and never answered, and each turn
+        would have waited out the embedder's own 60 s."""
+        import threading
+        import time
+
+        from zephyrex.extensions.rpg_core import LoreSearch  # type: ignore[import-not-found]
+
+        monkeypatch.setitem(LoreSearch._rest, "until", 0.0)
+        monkeypatch.setattr(LoreSearch, "QUERY_EMBED_SECONDS", 0.1)
+        answered = threading.Event()
+
+        def silent(texts: list[str]) -> list[list[float]]:
+            answered.wait(30)
+            return [[0.5] for _ in texts]
+
+        began = time.monotonic()
+        with pytest.raises(TimeoutError, match="no answer in 0.1 s"):
+            LoreSearch._query_vector(silent, "the harbour")
+        assert time.monotonic() - began < 10
+        assert LoreSearch._rest["until"] > time.monotonic() + 200
+        # Its late answer (a model that was loading) ends the rest.
+        answered.set()
+        for _ in range(200):
+            if LoreSearch._rest["until"] == 0.0:
+                break
+            time.sleep(0.05)
+        assert LoreSearch._rest["until"] == 0.0
+        monkeypatch.setattr(LoreSearch, "QUERY_EMBED_SECONDS", 10.0)
+        assert LoreSearch._query_vector(silent, "the harbour") == [0.5]
+
+        def refused(_texts: list[str]) -> list[list[float]]:
+            raise RuntimeError
+
+        with pytest.raises(RuntimeError) as failure:
+            LoreSearch._query_vector(refused, "the harbour")
+        assert LoreSearch._reason(failure.value) == "RuntimeError"
+        assert LoreSearch._rest["until"] > time.monotonic() + 200
+
     def test_the_http_embedder_sends_a_bearer_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import io
         import json as jsonlib

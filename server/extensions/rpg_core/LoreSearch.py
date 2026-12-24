@@ -25,6 +25,7 @@ WIKI_EMBED_URL and WIKI_EMBED_MODEL."""
 import asyncio
 import json
 import os
+import threading
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -54,11 +55,17 @@ ID_BATCH = 500
 
 Embed = Callable[[list[str]], list[list[float]]]
 _registered: dict[str, Any] = {}
+# A search's own wait for the embedder, and how long searches then do without it (Zephyrex RPG,
+# 2026-12-24: with the gateway's host off, every turn would have waited out the embedder's 60 s).
+QUERY_EMBED_SECONDS = 3.0
+QUERY_EMBED_REST = 300.0
+_rest = {"until": 0.0}
 
 
 def register_embedder(embed: Embed, model: str) -> None:
     """The composing app's embedder (rpg-ai: its "embed"-role endpoint): texts in, vectors out."""
     _registered.update(embed=embed, model=model)
+    _rest["until"] = 0.0
 
 
 def _http_embedder(url: str, model: str) -> Embed:
@@ -83,6 +90,40 @@ def embedder() -> Optional[tuple[Embed, str]]:
         return _registered["embed"], str(_registered["model"])
     url, model = os.getenv("WIKI_EMBED_URL"), os.getenv("WIKI_EMBED_MODEL")
     return (_http_embedder(url, model), model) if url and model else None
+
+
+def _reason(error: BaseException) -> str:
+    """An error's first line, or its type when it says nothing."""
+    return (str(error).splitlines() or [""])[0][:200] or type(error).__name__
+
+
+def _query_vector(embed: Embed, query: str) -> list[float]:
+    """The search text's embedding, waited for QUERY_EMBED_SECONDS at most. After a failure or a
+    wait run out, this process's searches do without for QUERY_EMBED_REST, or until the late answer
+    comes (a model still loading). The call runs in a thread of its own, with none of the request's
+    context, so one left behind holds nothing of the request's."""
+    answer: dict[str, Any] = {}
+    done = threading.Event()
+
+    def ask() -> None:
+        try:
+            answer["vector"] = embed([prefixed(query, query=True)])[0]
+            _rest["until"] = 0.0
+        except Exception as error:  # noqa: BLE001 - raised again below, in the search
+            answer["error"] = error
+            _rest["until"] = time.monotonic() + QUERY_EMBED_REST
+        finally:
+            done.set()
+
+    threading.Thread(target=ask, name="lore-query-embed", daemon=True).start()
+    if not done.wait(QUERY_EMBED_SECONDS):
+        _rest["until"] = time.monotonic() + QUERY_EMBED_REST
+        if not done.is_set():
+            raise TimeoutError(f"no answer in {QUERY_EMBED_SECONDS:g} s")
+        _rest["until"] = 0.0 if "vector" in answer else _rest["until"]
+    if "error" in answer:
+        raise answer["error"]
+    return list(answer["vector"])
 
 
 def _chunks(model_registry: Any) -> Any:
@@ -221,7 +262,8 @@ def _vector_literal(vector: list[float]) -> str:
 
 def embed_pending(model_registry: Any, batch: int = EMBED_BATCH, since: Optional[datetime] = None) -> int:
     """One batch of passages not yet embedded, embedded (only those made after ``since``, when
-    given). Returns how many (0 when there is no embedder, no embedding column, or nothing waiting)."""
+    given). Returns how many (0 when there is no embedder, no embedding column, or nothing waiting).
+    No transaction is open while the embedder is waited for."""
     found = embedder()
     if found is None:
         return 0
@@ -240,6 +282,7 @@ def embed_pending(model_registry: Any, batch: int = EMBED_BATCH, since: Optional
         ).all()
         if not rows:
             return 0
+        session.rollback()  # the read's transaction ended: the embedder may take a minute to fail
         vectors = embed([prefixed(f"{row.name}: {row.text}", query=False) for row in rows])
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         for row, vector in zip(rows, vectors, strict=True):
@@ -318,7 +361,7 @@ class LoreEmbeddingService(AbstractService):
         except Exception as error:  # noqa: BLE001 - backed off and retried, never the loop stopped
             self._backoff = min(BACKOFF_MOST, max(BACKOFF_FIRST, self._backoff * 2))
             self._resume_at = time.monotonic() + self._backoff
-            logger.warning(f"Lore embedding failed; retrying in {self._backoff:.0f} s: {str(error).splitlines()[0][:200] if str(error) else type(error).__name__}")
+            logger.warning(f"Lore embedding failed; retrying in {self._backoff:.0f} s: {_reason(error)}")
 
 
 class LoreSearchAsk(PlainModel):
@@ -501,18 +544,20 @@ def lore_search(
         methods["vector"] = "unavailable: no embedder registered (register_embedder, or WIKI_EMBED_URL and WIKI_EMBED_MODEL)"
     elif not embedded:
         methods["vector"] = "skipped: no passage in scope is embedded yet"
+    elif time.monotonic() < _rest["until"]:
+        methods["vector"] = "skipped: the embedder failed in the last few minutes"
     else:
         try:
             # The query embedded before a session opens: no transaction waits on the embedder.
-            vector = _vector_literal(found[0]([prefixed(ranked, query=True)])[0])
+            vector = _vector_literal(_query_vector(found[0], ranked))
             with chunks.read_session() as session:
                 rankings["vector"] = _ranked(
                     session, f"SELECT id {base} AND embedding IS NOT NULL ORDER BY embedding <=> CAST(:v AS vector), id LIMIT {RANK_DEPTH}", {**params, "v": vector}
                 )
             methods["vector"] = "used"
         except Exception as error:  # noqa: BLE001 - the other methods still answer; the reason is reported
-            logger.warning(f"lore_search: the embedder failed: {error}")
-            methods["vector"] = f"unavailable: the embedder failed ({str(error).splitlines()[0][:200]})"
+            logger.warning(f"lore_search: the embedder failed: {_reason(error)}")
+            methods["vector"] = f"unavailable: the embedder failed ({_reason(error)})"
 
     last = [one for one in exact if story and one in equipment]
     fused = fuse(rankings, [one for one in exact if one not in last]) + [(one, 0.0) for one in last]

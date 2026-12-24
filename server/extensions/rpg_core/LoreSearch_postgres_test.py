@@ -178,3 +178,67 @@ def test_several_workers_loops_embed_as_one(session: Any, monkeypatch: pytest.Mo
 
     asyncio.run(scenario())
     assert all(loop.failures == 0 and loop._backoff == 0.0 for loop in loops)
+
+
+def test_no_transaction_waits_on_the_embedder(session: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zephyrex RPG, 2026-12-24: a gateway that never answers held the batch's read "idle in
+    transaction" for the embedder's whole 60 s. A batch that fails stays waiting; the next takes it.
+    Then lore_search: one failure, and the next search does not ask the embedder again."""
+    from contextlib import contextmanager
+
+    from zephyrex.extensions.rpg_core import BLL_RPGCore  # type: ignore[import-not-found]
+
+    engine = session.get_bind()
+    # pgvector's type and operator stood in for: only the statements around the embedder matter here.
+    session.execute(text("CREATE DOMAIN vector AS text"))
+    session.execute(text("ALTER TABLE lore_chunks ADD embedded_at timestamp, ADD embedded_model text, ADD created_at timestamp DEFAULT now()"))
+    session.commit()
+    held: list[int] = []
+    asked: list[int] = []
+
+    def waiting() -> int:
+        with engine.connect() as watcher:
+            return int(watcher.execute(text("SELECT count(*) FROM lore_chunks WHERE embedded_at IS NULL")).scalar_one())
+
+    def watch(texts: list[str]) -> None:
+        asked.append(len(texts))
+        with engine.connect() as watcher:
+            held.append(int(watcher.execute(text("SELECT count(*) FROM pg_stat_activity WHERE state LIKE 'idle in transaction%'")).scalar_one()))
+
+    def silent(texts: list[str]) -> list[list[float]]:
+        watch(texts)
+        raise TimeoutError("timed out")
+
+    def answering(texts: list[str]) -> list[list[float]]:
+        watch(texts)
+        return [[0.0] * LoreSearch.DIMENSION for _ in texts]
+
+    @contextmanager
+    def reading() -> Iterator[Any]:
+        with Session(engine) as one:
+            yield one
+
+    monkeypatch.setitem(LoreSearch._rest, "until", 0.0)
+    monkeypatch.setattr(LoreSearch, "_chunks", lambda _registry: SimpleNamespace(db=Session(engine), read_session=reading, list=lambda **_kwargs: [], Model=None))
+    monkeypatch.setattr(LoreSearch, "embedder", lambda: (silent, "test"))
+    with pytest.raises(TimeoutError):
+        LoreSearch.embed_pending(None)
+    assert held == [0] and waiting() == len(ROWS)
+    monkeypatch.setattr(LoreSearch, "embedder", lambda: (answering, "test"))
+    assert LoreSearch.embed_pending(None) == len(ROWS)
+    assert held == [0, 0] and waiting() == 0
+
+    campaign = SimpleNamespace(id="run", scenario_id=None, setting_id="coast", game_system_id=None)
+    monkeypatch.setattr(BLL_RPGCore, "_manager", lambda *_args: SimpleNamespace(get=lambda **_kwargs: campaign))
+    monkeypatch.setattr(BLL_RPGCore, "era_excluded", lambda *_args: frozenset())
+    monkeypatch.setattr(BLL_RPGCore, "world_entities_matching", lambda *_args, **_kwargs: SimpleNamespace(world_entities=[]))
+    monkeypatch.setattr(BLL_RPGCore, "visible_record_ids", lambda *_args: set())
+    monkeypatch.setattr(BLL_RPGCore, "_gm_only", lambda *_args: set())
+    monkeypatch.setattr("zephyrex.logic.AbstractLogicManager.models.FieldComparison", lambda *_args: None)
+    monkeypatch.setattr(LoreSearch, "embedder", lambda: (silent, "test"))
+    asked.clear()
+    first = LoreSearch.lore_search(None, "root", "run", "harbour").methods
+    second = LoreSearch.lore_search(None, "root", "run", "harbour").methods
+    assert first["vector"] == "unavailable: the embedder failed (timed out)" and first["text"] == "used"
+    assert second["vector"].startswith("skipped: the embedder failed") and second["text"] == "used"
+    assert asked == [1] and held == [0, 0, 0]
